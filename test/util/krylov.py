@@ -62,6 +62,23 @@ def eigh_krylov(afunc, vstart, numiter, numeig):
     return (w_hess[0:numeig], u_ritz)
 
 
+def expm_krylov_symmetric(afunc, vec, dt, numiter):
+    """
+    Compute Krylov subspace approximation of the matrix exponential
+    applied to input vector: `expm(dt*A)*vec`, for a symmetric or Hermitian matrix A.
+
+    Reference:
+        M. Hochbruck and C. Lubich
+        On Krylov subspace approximations to the matrix exponential operator
+        SIAM J. Numer. Anal. 34, 1911 (1997)
+    """
+    alpha, beta, v = lanczos_iteration(afunc, vec, numiter)
+    # diagonalize Hessenberg matrix
+    w_hess, u_hess = eigh_tridiag(alpha, beta)
+    z = np.linalg.norm(vec) * np.exp(dt*w_hess) * u_hess[0]
+    return v @ (u_hess @ z)
+
+
 def eigh_tridiag(d, e):
     """
     Solve the eigenvalue problem for a real symmetric tridiagonal matrix.

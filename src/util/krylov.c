@@ -677,3 +677,299 @@ int eigensystem_krylov_symmetric_z(const ct_long n, lanczos_linear_func_z afunc,
 
 	return 0;
 }
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the Krylov subspace approximation of the matrix exponential applied to the input vector, `expm(dt*A) v`,
+/// for a real symmetric linear operator 'A' (provided as "matrix free" function 'afunc'), single precision version.
+///
+/// Reference:
+///     M. Hochbruck and C. Lubich
+///     On Krylov subspace approximations to the matrix exponential operator
+///     SIAM J. Numer. Anal. 34, 1911 (1997)
+///
+int expm_krylov_symmetric_s(const ct_long n, lanczos_linear_func_s afunc, const void* restrict adata,
+	const float* restrict v, const float dt, const int maxiter, float* restrict ret)
+{
+	assert(maxiter >= 1);
+
+	const float nrm = cblas_snrm2(n, v, 1);
+	if (nrm == 0) {
+		// matrix exponential applied to zero vector is zero
+		memset(ret, 0, n * sizeof(float));
+		return 0;
+	}
+
+	float* alpha = ct_malloc(maxiter            * sizeof(float));
+	float* beta  = ct_malloc(imax(1, maxiter-1) * sizeof(float));
+	float* vl    = ct_malloc(maxiter*n          * sizeof(float));
+	int numiter;
+	lanczos_iteration_s(n, afunc, adata, v, maxiter, alpha, beta, vl, &numiter);
+
+	// diagonalize Hessenberg matrix
+	float* u = ct_malloc(numiter*numiter * sizeof(float));
+	float* work = ct_malloc(imax(1, 2*numiter - 2) * sizeof(float));
+	lapack_int numiterlp = numiter;
+	lapack_int info;
+	LAPACK_ssteqr("I", &numiterlp, alpha, beta, u, &numiterlp, work, &info);
+	ct_free(work);
+	if (info != 0) {
+		logerror("LAPACK function 'ssteqr' failed, return value: %i\n", info);
+		ct_free(u);
+		ct_free(vl);
+		ct_free(beta);
+		ct_free(alpha);
+		return -1;
+	}
+
+	// 'alpha' now contains the eigenvalues, and 'u' the eigenvectors in column-major order
+
+	// z_j = ||v|| exp(dt w_j) u_{0,j}
+	float* z = ct_malloc(numiter * sizeof(float));
+	for (int j = 0; j < numiter; j++) {
+		z[j] = nrm * expf(dt * alpha[j]) * u[j*numiter];
+	}
+	// y = u z, with 'u' stored in column-major order
+	float* y = ct_malloc(numiter * sizeof(float));
+	cblas_sgemv(CblasColMajor, CblasNoTrans, numiter, numiter, 1.f, u, numiter, z, 1, 0.f, y, 1);
+
+	// project back onto original space: ret = vl^T y
+	cblas_sgemv(CblasRowMajor, CblasTrans, numiter, n, 1.f, vl, n, y, 1, 0.f, ret, 1);
+
+	// clean up
+	ct_free(y);
+	ct_free(z);
+	ct_free(u);
+	ct_free(vl);
+	ct_free(beta);
+	ct_free(alpha);
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the Krylov subspace approximation of the matrix exponential applied to the input vector, `expm(dt*A) v`,
+/// for a real symmetric linear operator 'A' (provided as "matrix free" function 'afunc'), double precision version.
+///
+/// Reference:
+///     M. Hochbruck and C. Lubich
+///     On Krylov subspace approximations to the matrix exponential operator
+///     SIAM J. Numer. Anal. 34, 1911 (1997)
+///
+int expm_krylov_symmetric_d(const ct_long n, lanczos_linear_func_d afunc, const void* restrict adata,
+	const double* restrict v, const double dt, const int maxiter, double* restrict ret)
+{
+	assert(maxiter >= 1);
+
+	const double nrm = cblas_dnrm2(n, v, 1);
+	if (nrm == 0) {
+		// matrix exponential applied to zero vector is zero
+		memset(ret, 0, n * sizeof(double));
+		return 0;
+	}
+
+	double* alpha = ct_malloc(maxiter            * sizeof(double));
+	double* beta  = ct_malloc(imax(1, maxiter-1) * sizeof(double));
+	double* vl    = ct_malloc(maxiter*n          * sizeof(double));
+	int numiter;
+	lanczos_iteration_d(n, afunc, adata, v, maxiter, alpha, beta, vl, &numiter);
+
+	// diagonalize Hessenberg matrix
+	double* u = ct_malloc(numiter*numiter * sizeof(double));
+	double* work = ct_malloc(imax(1, 2*numiter - 2) * sizeof(double));
+	lapack_int numiterlp = numiter;
+	lapack_int info;
+	LAPACK_dsteqr("I", &numiterlp, alpha, beta, u, &numiterlp, work, &info);
+	ct_free(work);
+	if (info != 0) {
+		logerror("LAPACK function 'dsteqr' failed, return value: %i\n", info);
+		ct_free(u);
+		ct_free(vl);
+		ct_free(beta);
+		ct_free(alpha);
+		return -1;
+	}
+
+	// 'alpha' now contains the eigenvalues, and 'u' the eigenvectors in column-major order
+
+	// z_j = ||v|| exp(dt w_j) u_{0,j}
+	double* z = ct_malloc(numiter * sizeof(double));
+	for (int j = 0; j < numiter; j++) {
+		z[j] = nrm * exp(dt * alpha[j]) * u[j*numiter];
+	}
+	// y = u z, with 'u' stored in column-major order
+	double* y = ct_malloc(numiter * sizeof(double));
+	cblas_dgemv(CblasColMajor, CblasNoTrans, numiter, numiter, 1.0, u, numiter, z, 1, 0.0, y, 1);
+
+	// project back onto original space: ret = vl^T y
+	cblas_dgemv(CblasRowMajor, CblasTrans, numiter, n, 1.0, vl, n, y, 1, 0.0, ret, 1);
+
+	// clean up
+	ct_free(y);
+	ct_free(z);
+	ct_free(u);
+	ct_free(vl);
+	ct_free(beta);
+	ct_free(alpha);
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the Krylov subspace approximation of the matrix exponential applied to the input vector, `expm(dt*A) v`,
+/// for a Hermitian linear operator 'A' (provided as "matrix free" function 'afunc'), single precision complex version.
+///
+/// The time step 'dt' can be complex, e.g., -i*t for real-time evolution.
+///
+/// Reference:
+///     M. Hochbruck and C. Lubich
+///     On Krylov subspace approximations to the matrix exponential operator
+///     SIAM J. Numer. Anal. 34, 1911 (1997)
+///
+int expm_krylov_symmetric_c(const ct_long n, lanczos_linear_func_c afunc, const void* restrict adata,
+	const scomplex* restrict v, const scomplex dt, const int maxiter, scomplex* restrict ret)
+{
+	assert(maxiter >= 1);
+
+	const float nrm = cblas_scnrm2(n, v, 1);
+	if (nrm == 0) {
+		// matrix exponential applied to zero vector is zero
+		memset(ret, 0, n * sizeof(scomplex));
+		return 0;
+	}
+
+	float* alpha  = ct_malloc(maxiter            * sizeof(float));
+	float* beta   = ct_malloc(imax(1, maxiter-1) * sizeof(float));
+	scomplex* vl  = ct_malloc(maxiter*n          * sizeof(scomplex));
+	int numiter;
+	lanczos_iteration_c(n, afunc, adata, v, maxiter, alpha, beta, vl, &numiter);
+
+	// diagonalize Hessenberg matrix (real symmetric tridiagonal)
+	float* u = ct_malloc(numiter*numiter * sizeof(float));
+	float* work = ct_malloc(imax(1, 2*numiter - 2) * sizeof(float));
+	lapack_int numiterlp = numiter;
+	lapack_int info;
+	LAPACK_ssteqr("I", &numiterlp, alpha, beta, u, &numiterlp, work, &info);
+	ct_free(work);
+	if (info != 0) {
+		logerror("LAPACK function 'ssteqr' failed, return value: %i\n", info);
+		ct_free(u);
+		ct_free(vl);
+		ct_free(beta);
+		ct_free(alpha);
+		return -1;
+	}
+
+	// 'alpha' now contains the eigenvalues, and 'u' the eigenvectors in column-major order
+
+	// z_j = ||v|| exp(dt w_j) u_{0,j}
+	scomplex* z = ct_malloc(numiter * sizeof(scomplex));
+	for (int j = 0; j < numiter; j++) {
+		z[j] = nrm * cexpf(dt * alpha[j]) * u[j*numiter];
+	}
+	// y = u z, with 'u' stored in column-major order
+	// since 'u' is real, apply it separately to the real and imaginary parts of 'z',
+	// interpreting the complex vectors as real arrays with interleaved real and imaginary parts (stride 2)
+	scomplex* y = ct_malloc(numiter * sizeof(scomplex));
+	cblas_sgemv(CblasColMajor, CblasNoTrans, numiter, numiter, 1.f, u, numiter, (const float*)z,     2, 0.f, (float*)y,     2);
+	cblas_sgemv(CblasColMajor, CblasNoTrans, numiter, numiter, 1.f, u, numiter, (const float*)z + 1, 2, 0.f, (float*)y + 1, 2);
+
+	const scomplex one  = 1;
+	const scomplex zero = 0;
+
+	// project back onto original space: ret = vl^T y (without complex conjugation)
+	cblas_cgemv(CblasRowMajor, CblasTrans, numiter, n, &one, vl, n, y, 1, &zero, ret, 1);
+
+	// clean up
+	ct_free(y);
+	ct_free(z);
+	ct_free(u);
+	ct_free(vl);
+	ct_free(beta);
+	ct_free(alpha);
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the Krylov subspace approximation of the matrix exponential applied to the input vector, `expm(dt*A) v`,
+/// for a Hermitian linear operator 'A' (provided as "matrix free" function 'afunc'), double precision complex version.
+///
+/// The time step 'dt' can be complex, e.g., -i*t for real-time evolution.
+///
+/// Reference:
+///     M. Hochbruck and C. Lubich
+///     On Krylov subspace approximations to the matrix exponential operator
+///     SIAM J. Numer. Anal. 34, 1911 (1997)
+///
+int expm_krylov_symmetric_z(const ct_long n, lanczos_linear_func_z afunc, const void* restrict adata,
+	const dcomplex* restrict v, const dcomplex dt, const int maxiter, dcomplex* restrict ret)
+{
+	assert(maxiter >= 1);
+
+	const double nrm = cblas_dznrm2(n, v, 1);
+	if (nrm == 0) {
+		// matrix exponential applied to zero vector is zero
+		memset(ret, 0, n * sizeof(dcomplex));
+		return 0;
+	}
+
+	double* alpha = ct_malloc(maxiter            * sizeof(double));
+	double* beta  = ct_malloc(imax(1, maxiter-1) * sizeof(double));
+	dcomplex* vl  = ct_malloc(maxiter*n          * sizeof(dcomplex));
+	int numiter;
+	lanczos_iteration_z(n, afunc, adata, v, maxiter, alpha, beta, vl, &numiter);
+
+	// diagonalize Hessenberg matrix (real symmetric tridiagonal)
+	double* u = ct_malloc(numiter*numiter * sizeof(double));
+	double* work = ct_malloc(imax(1, 2*numiter - 2) * sizeof(double));
+	lapack_int numiterlp = numiter;
+	lapack_int info;
+	LAPACK_dsteqr("I", &numiterlp, alpha, beta, u, &numiterlp, work, &info);
+	ct_free(work);
+	if (info != 0) {
+		logerror("LAPACK function 'dsteqr' failed, return value: %i\n", info);
+		ct_free(u);
+		ct_free(vl);
+		ct_free(beta);
+		ct_free(alpha);
+		return -1;
+	}
+
+	// 'alpha' now contains the eigenvalues, and 'u' the eigenvectors in column-major order
+
+	// z_j = ||v|| exp(dt w_j) u_{0,j}
+	dcomplex* z = ct_malloc(numiter * sizeof(dcomplex));
+	for (int j = 0; j < numiter; j++) {
+		z[j] = nrm * cexp(dt * alpha[j]) * u[j*numiter];
+	}
+	// y = u z, with 'u' stored in column-major order
+	// since 'u' is real, apply it separately to the real and imaginary parts of 'z',
+	// interpreting the complex vectors as real arrays with interleaved real and imaginary parts (stride 2)
+	dcomplex* y = ct_malloc(numiter * sizeof(dcomplex));
+	cblas_dgemv(CblasColMajor, CblasNoTrans, numiter, numiter, 1.0, u, numiter, (const double*)z,     2, 0.0, (double*)y,     2);
+	cblas_dgemv(CblasColMajor, CblasNoTrans, numiter, numiter, 1.0, u, numiter, (const double*)z + 1, 2, 0.0, (double*)y + 1, 2);
+
+	const dcomplex one  = 1;
+	const dcomplex zero = 0;
+
+	// project back onto original space: ret = vl^T y (without complex conjugation)
+	cblas_zgemv(CblasRowMajor, CblasTrans, numiter, n, &one, vl, n, y, 1, &zero, ret, 1);
+
+	// clean up
+	ct_free(y);
+	ct_free(z);
+	ct_free(u);
+	ct_free(vl);
+	ct_free(beta);
+	ct_free(alpha);
+
+	return 0;
+}

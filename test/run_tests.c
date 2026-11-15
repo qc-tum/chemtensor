@@ -112,6 +112,10 @@ char* test_eigensystem_krylov_symmetric_s();
 char* test_eigensystem_krylov_symmetric_d();
 char* test_eigensystem_krylov_symmetric_c();
 char* test_eigensystem_krylov_symmetric_z();
+char* test_expm_krylov_symmetric_s();
+char* test_expm_krylov_symmetric_d();
+char* test_expm_krylov_symmetric_c();
+char* test_expm_krylov_symmetric_z();
 char* test_runge_kutta_4_block_sparse();
 char* test_real_spherical_harmonics();
 char* test_wigner_small_d();
@@ -271,6 +275,10 @@ int main()
 		TEST_FUNCTION_ENTRY(test_eigensystem_krylov_symmetric_d),
 		TEST_FUNCTION_ENTRY(test_eigensystem_krylov_symmetric_c),
 		TEST_FUNCTION_ENTRY(test_eigensystem_krylov_symmetric_z),
+		TEST_FUNCTION_ENTRY(test_expm_krylov_symmetric_s),
+		TEST_FUNCTION_ENTRY(test_expm_krylov_symmetric_d),
+		TEST_FUNCTION_ENTRY(test_expm_krylov_symmetric_c),
+		TEST_FUNCTION_ENTRY(test_expm_krylov_symmetric_z),
 		TEST_FUNCTION_ENTRY(test_runge_kutta_4_block_sparse),
 		TEST_FUNCTION_ENTRY(test_real_spherical_harmonics),
 		TEST_FUNCTION_ENTRY(test_wigner_small_d),

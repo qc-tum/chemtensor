@@ -700,3 +700,241 @@ char* test_eigensystem_krylov_symmetric_z()
 
 	return 0;
 }
+
+
+char* test_expm_krylov_symmetric_s()
+{
+	hid_t file = H5Fopen("../test/util/data/test_expm_krylov_symmetric_s.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_expm_krylov_symmetric_s failed";
+	}
+
+	// "large" matrix dimension
+	const ct_long n = 196;
+
+	// maximum number of iterations
+	const int maxiter = 15;
+
+	// time step
+	float dt;
+	if (read_hdf5_attribute(file, "dt", H5T_NATIVE_FLOAT, &dt) < 0) {
+		return "reading time step from disk failed";
+	}
+
+	// load 'a' matrix from disk
+	float* a = ct_malloc(n*n * sizeof(float));
+	if (read_hdf5_dataset(file, "a", H5T_NATIVE_FLOAT, a) < 0) {
+		return "reading matrix entries from disk failed";
+	}
+
+	// load input vector from disk
+	float* v = ct_malloc(n * sizeof(float));
+	if (read_hdf5_dataset(file, "v", H5T_NATIVE_FLOAT, v) < 0) {
+		return "reading input vector from disk failed";
+	}
+
+	float* vt = ct_malloc(n * sizeof(float));
+	if (expm_krylov_symmetric_s(n, multiply_matrix_vector_s, a, v, dt, maxiter, vt) < 0) {
+		return "'expm_krylov_symmetric_s' failed internally";
+	}
+
+	// load reference data from disk
+	float* vt_ref = ct_malloc(n * sizeof(float));
+	if (read_hdf5_dataset(file, "vt", H5T_NATIVE_FLOAT, vt_ref) < 0) {
+		return "reading reference vector from disk failed";
+	}
+
+	// compare
+	if (uniform_distance(CT_SINGLE_REAL, n, vt, vt_ref) > 1e-5) {
+		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
+	}
+
+	ct_free(vt_ref);
+	ct_free(vt);
+	ct_free(v);
+	ct_free(a);
+
+	H5Fclose(file);
+
+	return 0;
+}
+
+
+char* test_expm_krylov_symmetric_d()
+{
+	hid_t file = H5Fopen("../test/util/data/test_expm_krylov_symmetric_d.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_expm_krylov_symmetric_d failed";
+	}
+
+	// "large" matrix dimension
+	const ct_long n = 213;
+
+	// maximum number of iterations
+	const int maxiter = 21;
+
+	// time step
+	double dt;
+	if (read_hdf5_attribute(file, "dt", H5T_NATIVE_DOUBLE, &dt) < 0) {
+		return "reading time step from disk failed";
+	}
+
+	// load 'a' matrix from disk
+	double* a = ct_malloc(n*n * sizeof(double));
+	if (read_hdf5_dataset(file, "a", H5T_NATIVE_DOUBLE, a) < 0) {
+		return "reading matrix entries from disk failed";
+	}
+
+	// load input vector from disk
+	double* v = ct_malloc(n * sizeof(double));
+	if (read_hdf5_dataset(file, "v", H5T_NATIVE_DOUBLE, v) < 0) {
+		return "reading input vector from disk failed";
+	}
+
+	double* vt = ct_malloc(n * sizeof(double));
+	if (expm_krylov_symmetric_d(n, multiply_matrix_vector_d, a, v, dt, maxiter, vt) < 0) {
+		return "'expm_krylov_symmetric_d' failed internally";
+	}
+
+	// load reference data from disk
+	double* vt_ref = ct_malloc(n * sizeof(double));
+	if (read_hdf5_dataset(file, "vt", H5T_NATIVE_DOUBLE, vt_ref) < 0) {
+		return "reading reference vector from disk failed";
+	}
+
+	// compare
+	if (uniform_distance(CT_DOUBLE_REAL, n, vt, vt_ref) > 1e-12) {
+		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
+	}
+
+	ct_free(vt_ref);
+	ct_free(vt);
+	ct_free(v);
+	ct_free(a);
+
+	H5Fclose(file);
+
+	return 0;
+}
+
+
+char* test_expm_krylov_symmetric_c()
+{
+	hid_t file = H5Fopen("../test/util/data/test_expm_krylov_symmetric_c.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_expm_krylov_symmetric_c failed";
+	}
+
+	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
+
+	// "large" matrix dimension
+	const ct_long n = 187;
+
+	// maximum number of iterations
+	const int maxiter = 16;
+
+	// complex time step
+	scomplex dt;
+	if (read_hdf5_attribute(file, "dt", hdf5_scomplex_id, &dt) < 0) {
+		return "reading time step from disk failed";
+	}
+
+	// load 'a' matrix from disk
+	scomplex* a = ct_malloc(n*n * sizeof(scomplex));
+	if (read_hdf5_dataset(file, "a", hdf5_scomplex_id, a) < 0) {
+		return "reading matrix entries from disk failed";
+	}
+
+	// load input vector from disk
+	scomplex* v = ct_malloc(n * sizeof(scomplex));
+	if (read_hdf5_dataset(file, "v", hdf5_scomplex_id, v) < 0) {
+		return "reading input vector from disk failed";
+	}
+
+	scomplex* vt = ct_malloc(n * sizeof(scomplex));
+	if (expm_krylov_symmetric_c(n, multiply_matrix_vector_c, a, v, dt, maxiter, vt) < 0) {
+		return "'expm_krylov_symmetric_c' failed internally";
+	}
+
+	// load reference data from disk
+	scomplex* vt_ref = ct_malloc(n * sizeof(scomplex));
+	if (read_hdf5_dataset(file, "vt", hdf5_scomplex_id, vt_ref) < 0) {
+		return "reading reference vector from disk failed";
+	}
+
+	// compare
+	if (uniform_distance(CT_SINGLE_COMPLEX, n, vt, vt_ref) > 1e-5) {
+		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
+	}
+
+	ct_free(vt_ref);
+	ct_free(vt);
+	ct_free(v);
+	ct_free(a);
+
+	H5Tclose(hdf5_scomplex_id);
+	H5Fclose(file);
+
+	return 0;
+}
+
+
+char* test_expm_krylov_symmetric_z()
+{
+	hid_t file = H5Fopen("../test/util/data/test_expm_krylov_symmetric_z.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_expm_krylov_symmetric_z failed";
+	}
+
+	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+
+	// "large" matrix dimension
+	const ct_long n = 232;
+
+	// maximum number of iterations
+	const int maxiter = 24;
+
+	// complex time step
+	dcomplex dt;
+	if (read_hdf5_attribute(file, "dt", hdf5_dcomplex_id, &dt) < 0) {
+		return "reading time step from disk failed";
+	}
+
+	// load 'a' matrix from disk
+	dcomplex* a = ct_malloc(n*n * sizeof(dcomplex));
+	if (read_hdf5_dataset(file, "a", hdf5_dcomplex_id, a) < 0) {
+		return "reading matrix entries from disk failed";
+	}
+
+	// load input vector from disk
+	dcomplex* v = ct_malloc(n * sizeof(dcomplex));
+	if (read_hdf5_dataset(file, "v", hdf5_dcomplex_id, v) < 0) {
+		return "reading input vector from disk failed";
+	}
+
+	dcomplex* vt = ct_malloc(n * sizeof(dcomplex));
+	if (expm_krylov_symmetric_z(n, multiply_matrix_vector_z, a, v, dt, maxiter, vt) < 0) {
+		return "'expm_krylov_symmetric_z' failed internally";
+	}
+
+	// load reference data from disk
+	dcomplex* vt_ref = ct_malloc(n * sizeof(dcomplex));
+	if (read_hdf5_dataset(file, "vt", hdf5_dcomplex_id, vt_ref) < 0) {
+		return "reading reference vector from disk failed";
+	}
+
+	// compare
+	if (uniform_distance(CT_DOUBLE_COMPLEX, n, vt, vt_ref) > 1e-12) {
+		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
+	}
+
+	ct_free(vt_ref);
+	ct_free(vt);
+	ct_free(v);
+	ct_free(a);
+
+	H5Tclose(hdf5_dcomplex_id);
+	H5Fclose(file);
+
+	return 0;
+}

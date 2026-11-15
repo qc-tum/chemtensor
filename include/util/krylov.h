@@ -46,3 +46,18 @@ int eigensystem_krylov_symmetric_c(const ct_long n, lanczos_linear_func_c afunc,
 int eigensystem_krylov_symmetric_z(const ct_long n, lanczos_linear_func_z afunc, const void* adata,
 	const dcomplex* vstart, const int maxiter, const int numeig,
 	double* lambda, dcomplex* u_ritz);
+
+//________________________________________________________________________________________________________________________
+//
+
+int expm_krylov_symmetric_s(const ct_long n, lanczos_linear_func_s afunc, const void* adata,
+	const float* v, const float dt, const int maxiter, float* ret);
+
+int expm_krylov_symmetric_d(const ct_long n, lanczos_linear_func_d afunc, const void* adata,
+	const double* v, const double dt, const int maxiter, double* ret);
+
+int expm_krylov_symmetric_c(const ct_long n, lanczos_linear_func_c afunc, const void* adata,
+	const scomplex* v, const scomplex dt, const int maxiter, scomplex* ret);
+
+int expm_krylov_symmetric_z(const ct_long n, lanczos_linear_func_z afunc, const void* adata,
+	const dcomplex* v, const dcomplex dt, const int maxiter, dcomplex* ret);
