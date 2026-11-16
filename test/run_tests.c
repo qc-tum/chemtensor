@@ -155,6 +155,7 @@ char* test_dmrg_singlesite();
 char* test_dmrg_twosite();
 char* test_su2_dmrg_singlesite();
 char* test_su2_dmrg_twosite();
+char* test_tdvp_singlesite();
 char* test_operator_average_coefficient_gradient();
 char* test_apply_thc_spin_molecular_hamiltonian();
 char* test_thc_spin_molecular_hamiltonian_to_matrix();
@@ -318,6 +319,7 @@ int main()
 		TEST_FUNCTION_ENTRY(test_dmrg_twosite),
 		TEST_FUNCTION_ENTRY(test_su2_dmrg_singlesite),
 		TEST_FUNCTION_ENTRY(test_su2_dmrg_twosite),
+		TEST_FUNCTION_ENTRY(test_tdvp_singlesite),
 		TEST_FUNCTION_ENTRY(test_operator_average_coefficient_gradient),
 		TEST_FUNCTION_ENTRY(test_apply_thc_spin_molecular_hamiltonian),
 		TEST_FUNCTION_ENTRY(test_thc_spin_molecular_hamiltonian_to_matrix),

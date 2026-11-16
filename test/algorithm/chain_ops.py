@@ -174,3 +174,41 @@ def apply_local_hamiltonian(a: np.ndarray, w: np.ndarray, l: np.ndarray, r: np.n
     # multiply 't' with 'l' tensor
     t = np.tensordot(l, t, axes=((0, 1), (2, 0)))
     return t
+
+
+def apply_local_bond_contraction(c: np.ndarray, l: np.ndarray, r: np.ndarray):
+    r"""
+    Apply a "zero-site" bond contraction.
+
+    To-be contracted tensor network::
+
+     ╭─────────╮                       ╭─────────╮
+     │         │                       │         │
+     │         2──                   ──2         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │    l    1──────────   ──────────1    r    │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │                       │         │
+     │         │       ╭───────╮       │         │
+     │         │       │       │       │         │
+     │         0──   ──0   c   1──   ──0         │
+     │         │       │       │       │         │
+     ╰─────────╯       ╰───────╯       ╰─────────╯
+    """
+    assert c.ndim == 2
+    assert l.ndim == 3
+    assert r.ndim == 3
+    # multiply 'c' with 'r' tensor and store result in 't'
+    t = np.tensordot(c, r, 1)
+    # multiply 'l' with 't' tensor
+    t = np.tensordot(l, t, axes=((0, 1), (0, 1)))
+    return t

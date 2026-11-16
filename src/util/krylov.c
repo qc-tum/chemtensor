@@ -843,9 +843,9 @@ int expm_krylov_symmetric_c(const ct_long n, lanczos_linear_func_c afunc, const 
 		return 0;
 	}
 
-	float* alpha  = ct_malloc(maxiter            * sizeof(float));
-	float* beta   = ct_malloc(imax(1, maxiter-1) * sizeof(float));
-	scomplex* vl  = ct_malloc(maxiter*n          * sizeof(scomplex));
+	float* alpha = ct_malloc(maxiter            * sizeof(float));
+	float* beta  = ct_malloc(imax(1, maxiter-1) * sizeof(float));
+	scomplex* vl = ct_malloc(maxiter*n          * sizeof(scomplex));
 	int numiter;
 	lanczos_iteration_c(n, afunc, adata, v, maxiter, alpha, beta, vl, &numiter);
 

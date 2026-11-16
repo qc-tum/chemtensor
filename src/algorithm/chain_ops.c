@@ -686,6 +686,62 @@ static void apply_local_hamiltonian_reduced(const struct block_sparse_tensor* re
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Apply a "zero-site" bond contraction.
+///
+/// To-be contracted tensor network:
+///
+///              .....................................
+///             '                                     '
+///        ╭────:────╮                           ╭────:────╮
+///        │    :    │                           │    :    │
+///        │    :    3─>─  0               1  ─>─2    :    │
+///        │    :    │                           │    :    │
+///        │    :    │                           │    :    │
+///        │    :    │                           │    :    │
+///        │    '.....................................'    │
+///        │         │                           │         │
+///        │         │                           │         │
+///        │         │                           │         │
+///     ─<─0    l    2─<─   ───────────────   ─<─1    r    3─<─
+///        │         │                           │         │
+///        │         │                           │         │
+///        │         │                           │         │
+///        │         │                           │         │
+///        │         │                           │         │
+///        │         │         ╭───────╮         │         │
+///        │         │         │       │         │         │
+///        │         1─<─   ─<─0   c   1─<─   ─<─0         │
+///        │         │         │       │         │         │
+///        ╰─────────╯         ╰───────╯         ╰─────────╯
+///
+/// The dotted outline marks the output tensor.
+/// The outer virtual bonds are contracted as well.
+///
+void apply_local_bond_contraction(const struct block_sparse_tensor* restrict c,
+	const struct block_sparse_tensor* restrict l, const struct block_sparse_tensor* restrict r, struct block_sparse_tensor* restrict b)
+{
+	assert(c->ndim == 2);
+	assert(l->ndim == 4);
+	assert(r->ndim == 4);
+
+	// multiply 'c' with 'r' tensor
+	struct block_sparse_tensor s;
+	block_sparse_tensor_dot(c, TENSOR_AXIS_RANGE_TRAILING, r, TENSOR_AXIS_RANGE_LEADING, 1, &s);
+
+	// make the right outer virtual bond the leading dimension
+	struct block_sparse_tensor t;
+	const int perm[4] = { 3, 0, 1, 2 };
+	block_sparse_tensor_transpose(perm, &s, &t);
+	delete_block_sparse_tensor(&s);
+
+	// multiply with 'l' tensor
+	block_sparse_tensor_dot(l, TENSOR_AXIS_RANGE_LEADING, &t, TENSOR_AXIS_RANGE_LEADING, 3, b);
+	delete_block_sparse_tensor(&t);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Evaluate the network environment of a local Hamiltonian operator.
 ///
 /// To-be contracted tensor network:

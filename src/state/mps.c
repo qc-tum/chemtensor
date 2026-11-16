@@ -530,12 +530,12 @@ void mps_add(const struct mps* chi, const struct mps* psi, struct mps* ret)
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Left-orthonormalize a local MPS site tensor by QR decomposition, and update tensor at next site.
+/// \brief Left-orthonormalize the MPS tensor 'a' via a QR decomposition, `a = q r`;
+/// 'a' is replaced by 'q', and memory will be allocated for the 'r' matrix.
 ///
-void mps_local_orthonormalize_qr(struct block_sparse_tensor* restrict a, struct block_sparse_tensor* restrict a_next)
+void mps_tensor_split_qr(struct block_sparse_tensor* restrict a, struct block_sparse_tensor* restrict r)
 {
 	assert(a->ndim == 3);
-	assert(a_next->ndim == 3);
 
 	// save original logical dimensions and quantum numbers for later splitting
 	const ct_long dim_logical_left[2] = { a->dim_logical[0], a->dim_logical[1] };
@@ -554,8 +554,8 @@ void mps_local_orthonormalize_qr(struct block_sparse_tensor* restrict a, struct 
 	delete_block_sparse_tensor(a);
 
 	// perform QR decomposition
-	struct block_sparse_tensor q, r;
-	block_sparse_tensor_qr(&a_mat, QR_REDUCED, &q, &r);
+	struct block_sparse_tensor q;
+	block_sparse_tensor_qr(&a_mat, QR_REDUCED, &q, r);
 	delete_block_sparse_tensor(&a_mat);
 
 	// replace 'a' by reshaped 'q' matrix
@@ -565,6 +565,21 @@ void mps_local_orthonormalize_qr(struct block_sparse_tensor* restrict a, struct 
 	{
 		ct_free(qnums_logical_left[i]);
 	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Left-orthonormalize a local MPS site tensor by QR decomposition, and update tensor at next site.
+///
+void mps_local_orthonormalize_qr(struct block_sparse_tensor* restrict a, struct block_sparse_tensor* restrict a_next)
+{
+	assert(a->ndim == 3);
+	assert(a_next->ndim == 3);
+
+	// perform QR decomposition and replace 'a' by 'q'
+	struct block_sparse_tensor r;
+	mps_tensor_split_qr(a, &r);
 
 	// update 'a_next' tensor: multiply with 'r' from left
 	struct block_sparse_tensor a_next_update;
@@ -577,12 +592,12 @@ void mps_local_orthonormalize_qr(struct block_sparse_tensor* restrict a, struct 
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Right-orthonormalize a local MPS site tensor by RQ decomposition, and update tensor at previous site.
+/// \brief Right-orthonormalize the MPS tensor 'a' via an RQ decomposition, `a = r q`;
+/// 'a' is replaced by 'q', and memory will be allocated for the 'r' matrix.
 ///
-void mps_local_orthonormalize_rq(struct block_sparse_tensor* restrict a, struct block_sparse_tensor* restrict a_prev)
+void mps_tensor_split_rq(struct block_sparse_tensor* restrict a, struct block_sparse_tensor* restrict r)
 {
 	assert(a->ndim == 3);
-	assert(a_prev->ndim == 3);
 
 	// save original logical dimensions and quantum numbers for later splitting
 	const ct_long dim_logical_right[2] = { a->dim_logical[1], a->dim_logical[2] };
@@ -601,8 +616,8 @@ void mps_local_orthonormalize_rq(struct block_sparse_tensor* restrict a, struct 
 	delete_block_sparse_tensor(a);
 
 	// perform RQ decomposition
-	struct block_sparse_tensor r, q;
-	block_sparse_tensor_rq(&a_mat, QR_REDUCED, &r, &q);
+	struct block_sparse_tensor q;
+	block_sparse_tensor_rq(&a_mat, QR_REDUCED, r, &q);
 	delete_block_sparse_tensor(&a_mat);
 
 	// replace 'a' by reshaped 'q' matrix
@@ -612,6 +627,21 @@ void mps_local_orthonormalize_rq(struct block_sparse_tensor* restrict a, struct 
 	{
 		ct_free(qnums_logical_right[i]);
 	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Right-orthonormalize a local MPS site tensor by RQ decomposition, and update tensor at previous site.
+///
+void mps_local_orthonormalize_rq(struct block_sparse_tensor* restrict a, struct block_sparse_tensor* restrict a_prev)
+{
+	assert(a->ndim == 3);
+	assert(a_prev->ndim == 3);
+
+	// perform RQ decomposition and replace 'a' by 'q'
+	struct block_sparse_tensor r;
+	mps_tensor_split_rq(a, &r);
 
 	// update 'a_prev' tensor: multiply with 'r' from right
 	struct block_sparse_tensor a_prev_update;

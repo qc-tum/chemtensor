@@ -81,6 +81,10 @@ enum mps_orthonormalization_mode
 	MPS_ORTHONORMAL_RIGHT = 1,  //!< right-orthonormal
 };
 
+void mps_tensor_split_qr(struct block_sparse_tensor* a, struct block_sparse_tensor* r);
+
+void mps_tensor_split_rq(struct block_sparse_tensor* a, struct block_sparse_tensor* r);
+
 void mps_local_orthonormalize_qr(struct block_sparse_tensor* a, struct block_sparse_tensor* a_next);
 
 void mps_local_orthonormalize_rq(struct block_sparse_tensor* a, struct block_sparse_tensor* a_prev);

@@ -31,6 +31,9 @@ void mpo_inner_product(const struct mps* chi, const struct mpo* op, const struct
 void apply_local_hamiltonian(const struct block_sparse_tensor* a, const struct block_sparse_tensor* w,
 	const struct block_sparse_tensor* l, const struct block_sparse_tensor* r, struct block_sparse_tensor* b);
 
+void apply_local_bond_contraction(const struct block_sparse_tensor* c,
+	const struct block_sparse_tensor* l, const struct block_sparse_tensor* r, struct block_sparse_tensor* b);
+
 void compute_local_hamiltonian_environment(const struct block_sparse_tensor* a, const struct block_sparse_tensor* b,
 	const struct block_sparse_tensor* l, const struct block_sparse_tensor* r, struct block_sparse_tensor* dw);
 
