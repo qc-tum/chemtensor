@@ -73,6 +73,14 @@ static inline qnumber ttns_quantum_number_sector(const struct ttns* ttns)
 //________________________________________________________________________________________________________________________
 //
 
+// numeric type casting
+
+void ttns_cast_dtype(struct ttns* ttns, const enum numeric_type target_dtype);
+
+
+//________________________________________________________________________________________________________________________
+//
+
 // inner product and norm
 
 void ttns_vdot(const struct ttns* chi, const struct ttns* psi, void* ret);

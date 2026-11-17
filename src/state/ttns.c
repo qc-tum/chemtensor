@@ -511,6 +511,23 @@ int ttns_tensor_bond_axis_index(const struct abstract_graph* topology, const int
 }
 
 
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Type-cast the TTNS tensor entries.
+///
+void ttns_cast_dtype(struct ttns* ttns, const enum numeric_type target_dtype)
+{
+	// overall number of sites
+	const int nsites = ttns->nsites_physical + ttns->nsites_branching;
+
+	for (int l = 0; l < nsites; l++)
+	{
+		block_sparse_tensor_cast_dtype(&ttns->a[l], target_dtype);
+	}
+}
+
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Compute the dot (scalar) product `<chi | psi>` of two TTNS, complex conjugating `chi`.

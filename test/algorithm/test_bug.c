@@ -45,7 +45,7 @@ static void local_opchains_to_ttno_graph(const struct op_chain* lopchains, const
 ///
 /// \brief Construct a TTNO assembly representation of the Bose-Hubbard Hamiltonian with nearest-neighbor hopping on a one-dimensional lattice.
 ///
-static void construct_bose_hubbard_1d_ttno_assembly_complex(const int nsites_physical, const ct_long d, const double t, const double u, const double mu, const struct abstract_graph* topology, struct ttno_assembly* assembly)
+static void construct_bose_hubbard_1d_ttno_assembly(const int nsites_physical, const ct_long d, const double t, const double u, const double mu, const struct abstract_graph* topology, struct ttno_assembly* assembly)
 {
 	assert(nsites_physical >= 2);
 	assert(d >= 1);
@@ -58,7 +58,7 @@ static void construct_bose_hubbard_1d_ttno_assembly_complex(const int nsites_phy
 		assembly->qsite[i] = i;
 	}
 
-	assembly->dtype = CT_DOUBLE_COMPLEX;
+	assembly->dtype = CT_DOUBLE_REAL;
 
 	// operator map
 	const int OID_Id = 0;  // identity
@@ -75,28 +75,28 @@ static void construct_bose_hubbard_1d_ttno_assembly_complex(const int nsites_phy
 	// identity operator
 	dense_tensor_set_identity(&assembly->opmap[OID_Id]);
 	// bosonic creation operator
-	dcomplex* b_dag = assembly->opmap[OID_Bd].data;
+	double* b_dag = assembly->opmap[OID_Bd].data;
 	for (ct_long i = 0; i < d - 1; i++) {
 		b_dag[(i + 1)*d + i] = sqrt(i + 1);
 	}
 	// bosonic annihilation operator
-	dcomplex* b_ann = assembly->opmap[OID_B].data;
+	double* b_ann = assembly->opmap[OID_B].data;
 	for (ct_long i = 0; i < d - 1; i++) {
 		b_ann[i*d + (i + 1)] = sqrt(i + 1);
 	}
 	// bosonic number operator
-	dcomplex* numop = assembly->opmap[OID_N].data;
+	double* numop = assembly->opmap[OID_N].data;
 	for (ct_long i = 0; i < d; i++) {
 		numop[i*d + i] = i;
 	}
 	// bosonic local interaction operator n (n - 1) / 2
-	dcomplex* v_int = assembly->opmap[OID_NI].data;
+	double* v_int = assembly->opmap[OID_NI].data;
 	for (ct_long i = 0; i < d; i++) {
 		v_int[i*d + i] = i * (i - 1) / 2;
 	}
 
 	// coefficient map; first two entries must always be 0 and 1
-	const dcomplex coeffmap[] = { 0, 1, -t, -mu, u };
+	const double coeffmap[] = { 0, 1, -t, -mu, u };
 	assembly->num_coeffs = ARRLEN(coeffmap);
 	assembly->coeffmap = ct_malloc(sizeof(coeffmap));
 	memcpy(assembly->coeffmap, coeffmap, sizeof(coeffmap));
@@ -867,12 +867,13 @@ char* test_bug_tree_time_step()
 		}
 
 		struct ttno_assembly assembly;
-		construct_bose_hubbard_1d_ttno_assembly_complex(nsites_physical, d, th, u, mu, &topology, &assembly);
+		construct_bose_hubbard_1d_ttno_assembly(nsites_physical, d, th, u, mu, &topology, &assembly);
 		if (!ttno_graph_is_consistent(&assembly.graph)) {
 			return "constructed TTNO graph is inconsistent";
 		}
 
 		ttno_from_assembly(&assembly, &hamiltonian);
+		ttno_cast_dtype(&hamiltonian, CT_DOUBLE_COMPLEX);
 
 		delete_ttno_assembly(&assembly);
 	}

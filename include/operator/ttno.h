@@ -88,6 +88,14 @@ void ttno_tensor_get_axis_desc(const struct abstract_graph* topology, const int 
 //________________________________________________________________________________________________________________________
 //
 
+// numeric type casting
+
+void ttno_cast_dtype(struct ttno* ttno, const enum numeric_type target_dtype);
+
+
+//________________________________________________________________________________________________________________________
+//
+
 // conversion to a matrix (intended for testing)
 
 void ttno_to_matrix(const struct ttno* ttno, struct block_sparse_tensor* mat);

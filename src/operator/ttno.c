@@ -655,6 +655,22 @@ bool ttno_is_consistent(const struct ttno* ttno)
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Type-cast the TTNO tensor entries.
+///
+void ttno_cast_dtype(struct ttno* ttno, const enum numeric_type target_dtype)
+{
+	// overall number of sites
+	const int nsites = ttno->nsites_physical + ttno->nsites_branching;
+
+	for (int l = 0; l < nsites; l++)
+	{
+		block_sparse_tensor_cast_dtype(&ttno->a[l], target_dtype);
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Contracted subtree of a TTNO (auxiliary data structure used for contraction).
 ///
 struct ttno_contracted_subtree

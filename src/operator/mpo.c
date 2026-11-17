@@ -356,6 +356,19 @@ bool mpo_is_consistent(const struct mpo* mpo)
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Type-cast the MPO tensor entries.
+///
+void mpo_cast_dtype(struct mpo* mpo, const enum numeric_type target_dtype)
+{
+	for (int i = 0; i < mpo->nsites; i++)
+	{
+		block_sparse_tensor_cast_dtype(&mpo->a[i], target_dtype);
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Merge two neighboring MPO tensors.
 ///
 void mpo_merge_tensor_pair(const struct block_sparse_tensor* restrict a0, const struct block_sparse_tensor* restrict a1, struct block_sparse_tensor* restrict a)

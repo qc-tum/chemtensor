@@ -54,6 +54,14 @@ static inline ct_long mps_bond_dim(const struct mps* mps, const int i)
 //________________________________________________________________________________________________________________________
 //
 
+// numeric type casting
+
+void mps_cast_dtype(struct mps* mps, const enum numeric_type target_dtype);
+
+
+//________________________________________________________________________________________________________________________
+//
+
 // inner product and norm
 
 void mps_vdot(const struct mps* chi, const struct mps* psi, void* ret);

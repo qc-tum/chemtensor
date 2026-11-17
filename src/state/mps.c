@@ -272,6 +272,19 @@ bool mps_allclose(const struct mps* chi, const struct mps* psi, const double tol
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Type-cast the MPS tensor entries.
+///
+void mps_cast_dtype(struct mps* mps, const enum numeric_type target_dtype)
+{
+	for (int i = 0; i < mps->nsites; i++)
+	{
+		block_sparse_tensor_cast_dtype(&mps->a[i], target_dtype);
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Contraction step from right to left of two MPS tensors,
 /// for example to compute the inner product of two matrix product states.
 ///

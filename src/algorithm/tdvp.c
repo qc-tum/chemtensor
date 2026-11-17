@@ -296,7 +296,7 @@ static inline void scaled_time_step(const enum numeric_type dtype, const void* d
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Symmetric single-site TDVP integration.
+/// \brief Symmetric single-site TDVP integration, approximating `expm(-numsteps*dt * H) psi`.
 ///
 /// 'psi' is overwritten in-place by the time-evolved state.
 /// The time step 'dt' must point to a scalar of the same numeric type as the MPS and MPO tensors.
@@ -459,6 +459,251 @@ int tdvp_singlesite(const struct mpo* hamiltonian, const void* dt, const int num
 
 	if (ct_verbosity > CT_VERBOSITY_NONE) {
 		logprint("Completed single-site TDVP algorithm.\n");
+	}
+	if (ct_verbosity == CT_VERBOSITY_TIMING) {
+		logprint("wall clock time for TDVP: %g seconds\n", (tick_end_tdvp - tick_start_tdvp) / ticks_per_sec);
+	}
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Set default two-site TDVP options.
+///
+void tdvp_twosite_default_options(struct tdvp_twosite_options* options)
+{
+	options->numiter_lanczos = 25;
+	options->tol_split       = 1e-10;
+	options->max_vdim        = 256;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Symmetric two-site TDVP integration, approximating `expm(-numsteps*dt * H) psi`.
+///
+/// 'psi' is overwritten in-place by the time-evolved state.
+/// The time step 'dt' must point to a scalar of the same numeric type as the MPS and MPO tensors.
+/// For real-time evolution, use complex-valued tensors and a purely imaginary 'dt'.
+///
+/// Reference:
+///     J. Haegeman, C. Lubich, I. Oseledets, B. Vandereycken, F. Verstraete
+///     Unifying time evolution and optimization with matrix product states
+///     Phys. Rev. B 94, 165116 (2016) (arXiv:1408.5056)
+///
+int tdvp_twosite(const struct mpo* hamiltonian, const void* dt, const int num_steps, const struct tdvp_twosite_options* options, struct mps* psi)
+{
+	// number of lattice sites
+	const int nsites = hamiltonian->nsites;
+	assert(nsites == psi->nsites);
+	assert(nsites >= 2);
+
+	assert(num_steps >= 0);
+
+	// validity check of options
+	assert(options->numiter_lanczos > 0);
+	assert(options->tol_split >= 0);
+	assert(options->max_vdim > 0);
+
+	// numeric types of Hamiltonian and state must agree
+	assert(hamiltonian->a[0].dtype == psi->a[0].dtype);
+
+	if (ct_verbosity > CT_VERBOSITY_NONE) {
+		logprint("Starting two-site TDVP on a %i-site system (using num_steps = %i, numiter_lanczos = %i, tol_split = %g, max_vdim = %li)...\n",
+			nsites, num_steps, options->numiter_lanczos, options->tol_split, options->max_vdim);
+	}
+
+	// get the tick resolution
+	const double ticks_per_sec = (double)get_tick_resolution();
+
+	const uint64_t tick_start_tdvp = (ct_verbosity == CT_VERBOSITY_TIMING ? get_time_ticks() : 0);
+
+	// right-normalize input matrix product state
+	const double nrm = mps_orthonormalize_qr(psi, MPS_ORTHONORMAL_RIGHT);
+	if (nrm == 0) {
+		logprint("Warning: in 'tdvp_twosite': initial MPS has norm zero (possibly due to mismatching quantum numbers)\n");
+	}
+
+	// left and right operator blocks
+	struct block_sparse_tensor* lblocks = ct_malloc(nsites * sizeof(struct block_sparse_tensor));
+	struct block_sparse_tensor* rblocks = ct_malloc(nsites * sizeof(struct block_sparse_tensor));
+	compute_right_operator_blocks(psi, psi, hamiltonian, rblocks);
+	create_dummy_operator_block_left(&psi->a[0], &psi->a[0], &hamiltonian->a[0], &lblocks[0]);
+	for (int i = 1; i < nsites; i++) {
+		copy_block_sparse_tensor(&lblocks[0], &lblocks[i]);
+	}
+
+	// precompute merged neighboring Hamiltonian MPO tensors
+	struct block_sparse_tensor* h2 = ct_malloc((nsites - 1) * sizeof(struct block_sparse_tensor));
+	for (int i = 0; i < nsites - 1; i++) {
+		mpo_merge_tensor_pair(&hamiltonian->a[i], &hamiltonian->a[i + 1], &h2[i]);
+	}
+
+	// physical dimensions and quantum numbers of a merged tensor pair
+	const ct_long d_pair[2] = { psi->d, psi->d };
+	const qnumber* qsite_pair[2] = { psi->qsite, psi->qsite };
+
+	// prefactors of the local Krylov exponentials, including the (-1) factor of the time evolution operator:
+	// forward in time by half and full time step, and backward in time by half a time step
+	ct_numeric dt_half_forward, dt_full_forward, dt_half_backward;
+	scaled_time_step(psi->a[0].dtype, dt, -0.5, dt_half_forward);
+	scaled_time_step(psi->a[0].dtype, dt, -1.0, dt_full_forward);
+	scaled_time_step(psi->a[0].dtype, dt,  0.5, dt_half_backward);
+
+	for (int n = 0; n < num_steps; n++)
+	{
+		const uint64_t tick_start_step = (ct_verbosity == CT_VERBOSITY_TIMING ? get_time_ticks() : 0);
+
+		// sweep from left to right
+		for (int i = 0; i < nsites - 2; i++)
+		{
+			// merge neighboring MPS tensors
+			struct block_sparse_tensor a_cur;
+			mps_merge_tensor_pair(&psi->a[i], &psi->a[i + 1], &a_cur);
+			delete_block_sparse_tensor(&psi->a[i]);
+			delete_block_sparse_tensor(&psi->a[i + 1]);
+
+			// evolve 'a_cur' forward in time by half a time step
+			int ret = local_hamiltonian_step(&h2[i], &lblocks[i], &rblocks[i + 1], dt_half_forward, options->numiter_lanczos, &a_cur);
+			if (ret < 0) {
+				return ret;
+			}
+
+			// split 'a_cur'
+			struct trunc_info trunc_info;
+			ret = mps_split_tensor_svd(&a_cur, d_pair, qsite_pair, options->tol_split, options->max_vdim, false, SVD_DISTR_RIGHT, &psi->a[i], &psi->a[i + 1], &trunc_info);
+			if (ret < 0) {
+				return ret;
+			}
+			delete_block_sparse_tensor(&a_cur);
+
+			// update the left blocks
+			delete_block_sparse_tensor(&lblocks[i + 1]);
+			contraction_operator_step_left(&psi->a[i], &psi->a[i], &hamiltonian->a[i], &lblocks[i], &lblocks[i + 1]);
+
+			// evolve psi->a[i + 1] backward in time by half a time step
+			ret = local_hamiltonian_step(&hamiltonian->a[i + 1], &lblocks[i + 1], &rblocks[i + 1], dt_half_backward, options->numiter_lanczos, &psi->a[i + 1]);
+			if (ret < 0) {
+				return ret;
+			}
+		}
+
+		// rightmost tensor pair
+		{
+			const int i = nsites - 2;
+
+			// merge neighboring MPS tensors
+			struct block_sparse_tensor a_cur;
+			mps_merge_tensor_pair(&psi->a[i], &psi->a[i + 1], &a_cur);
+			delete_block_sparse_tensor(&psi->a[i]);
+			delete_block_sparse_tensor(&psi->a[i + 1]);
+
+			// evolve 'a_cur' forward in time by a full time step
+			int ret = local_hamiltonian_step(&h2[i], &lblocks[i], &rblocks[i + 1], dt_full_forward, options->numiter_lanczos, &a_cur);
+			if (ret < 0) {
+				return ret;
+			}
+
+			// split 'a_cur'
+			struct trunc_info trunc_info;
+			ret = mps_split_tensor_svd(&a_cur, d_pair, qsite_pair, options->tol_split, options->max_vdim, false, SVD_DISTR_LEFT, &psi->a[i], &psi->a[i + 1], &trunc_info);
+			if (ret < 0) {
+				return ret;
+			}
+			delete_block_sparse_tensor(&a_cur);
+
+			// update the right blocks
+			delete_block_sparse_tensor(&rblocks[i]);
+			contraction_operator_step_right(&psi->a[i + 1], &psi->a[i + 1], &hamiltonian->a[i + 1], &rblocks[i + 1], &rblocks[i]);
+		}
+
+		// sweep from right to left
+		for (int i = nsites - 3; i >= 0; i--)
+		{
+			// evolve psi->a[i + 1] backward in time by half a time step
+			int ret = local_hamiltonian_step(&hamiltonian->a[i + 1], &lblocks[i + 1], &rblocks[i + 1], dt_half_backward, options->numiter_lanczos, &psi->a[i + 1]);
+			if (ret < 0) {
+				return ret;
+			}
+
+			// merge neighboring MPS tensors
+			struct block_sparse_tensor a_cur;
+			mps_merge_tensor_pair(&psi->a[i], &psi->a[i + 1], &a_cur);
+			delete_block_sparse_tensor(&psi->a[i]);
+			delete_block_sparse_tensor(&psi->a[i + 1]);
+
+			// evolve 'a_cur' forward in time by half a time step
+			ret = local_hamiltonian_step(&h2[i], &lblocks[i], &rblocks[i + 1], dt_half_forward, options->numiter_lanczos, &a_cur);
+			if (ret < 0) {
+				return ret;
+			}
+
+			// split 'a_cur'
+			struct trunc_info trunc_info;
+			ret = mps_split_tensor_svd(&a_cur, d_pair, qsite_pair, options->tol_split, options->max_vdim, false, SVD_DISTR_LEFT, &psi->a[i], &psi->a[i + 1], &trunc_info);
+			if (ret < 0) {
+				return ret;
+			}
+			delete_block_sparse_tensor(&a_cur);
+
+			// update the right blocks
+			delete_block_sparse_tensor(&rblocks[i]);
+			contraction_operator_step_right(&psi->a[i + 1], &psi->a[i + 1], &hamiltonian->a[i + 1], &rblocks[i + 1], &rblocks[i]);
+		}
+
+		const uint64_t tick_end_step = (ct_verbosity == CT_VERBOSITY_TIMING ? get_time_ticks() : 0);
+
+		if (ct_verbosity > CT_VERBOSITY_NONE)
+		{
+			ct_long max_bond_dim = 0;
+			for (int i = 1; i < nsites; i++) {
+				max_bond_dim = lmax(max_bond_dim, mps_bond_dim(psi, i));
+			}
+			logprint("    time step %i done, maximum virtual bond dimension: %li\n", n + 1, max_bond_dim);
+		}
+		if (ct_verbosity == CT_VERBOSITY_TIMING) {
+			logprint("    wall clock time for time step: %g seconds\n", (tick_end_step - tick_start_step) / ticks_per_sec);
+		}
+	}
+
+	// re-absorb normalization factor
+	if (numeric_real_type(psi->a[0].dtype) == CT_SINGLE_REAL)
+	{
+		const float nrmf = (float)nrm;
+		rscale_block_sparse_tensor(&nrmf, &psi->a[0]);
+	}
+	else
+	{
+		rscale_block_sparse_tensor(&nrm, &psi->a[0]);
+	}
+
+	// clean up
+	for (int i = 0; i < nsites - 1; i++)
+	{
+		delete_block_sparse_tensor(&h2[i]);
+	}
+	ct_free(h2);
+	for (int i = 0; i < nsites; i++)
+	{
+		delete_block_sparse_tensor(&rblocks[i]);
+		delete_block_sparse_tensor(&lblocks[i]);
+	}
+	ct_free(rblocks);
+	ct_free(lblocks);
+
+	const uint64_t tick_end_tdvp = (ct_verbosity == CT_VERBOSITY_TIMING ? get_time_ticks() : 0);
+
+	if (ct_verbosity > CT_VERBOSITY_NONE)
+	{
+		logprint("Completed two-site TDVP algorithm.\n");
+
+		logprint("psi bond dimensions: ");
+		for (int i = 0; i < nsites + 1; i++) {
+			logprint("%li ", mps_bond_dim(psi, i));
+		}
+		logprint("\n");
 	}
 	if (ct_verbosity == CT_VERBOSITY_TIMING) {
 		logprint("wall clock time for TDVP: %g seconds\n", (tick_end_tdvp - tick_start_tdvp) / ticks_per_sec);

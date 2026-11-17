@@ -1854,6 +1854,47 @@ void block_sparse_tensor_slice(const struct block_sparse_tensor* restrict t, con
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Type-cast the entries of a block-sparse tensor.
+///
+void block_sparse_tensor_cast_dtype(struct block_sparse_tensor* t, const enum numeric_type target_dtype)
+{
+	if (target_dtype == t->dtype) {
+		return;
+	}
+
+	const size_t dtype_size_src = sizeof_numeric_type(t->dtype);
+	const size_t dtype_size_dst = sizeof_numeric_type(target_dtype);
+
+	// new contiguous array for block entries
+	void* dst_data = ct_malloc(t->nelem * dtype_size_dst);
+
+	memcast_dtype(dst_data, target_dtype, t->data, t->dtype, t->nelem);
+
+	// update block data pointers and data types
+	for (ct_long k = 0; k < t->nblocks; k++)
+	{
+		struct dense_tensor* b = t->block_list[k];
+		assert(b != NULL);
+
+		// offset from base address in terms of number of entries
+		const ct_long n = (t->block_list[k]->data - t->data) / dtype_size_src;
+		assert(0 <= n && n < t->nelem);
+		// re-route pointer to destination array
+		// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+		t->block_list[k]->data = (int8_t*)dst_data + n * dtype_size_dst;
+
+		b->dtype = target_dtype;
+	}
+
+	ct_free(t->data);
+	t->data = dst_data;
+
+	t->dtype = target_dtype;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Compute the "cyclic" partial trace, by tracing out the 'ndim_trace' leading with the 'ndim_trace' trailing axes.
 ///
 void block_sparse_tensor_cyclic_partial_trace(const struct block_sparse_tensor* restrict t, const int ndim_trace, struct block_sparse_tensor* restrict r)

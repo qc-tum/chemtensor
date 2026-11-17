@@ -167,6 +167,14 @@ void block_sparse_tensor_slice(const struct block_sparse_tensor* t, const int i_
 //________________________________________________________________________________________________________________________
 //
 
+// numeric type casting
+
+void block_sparse_tensor_cast_dtype(struct block_sparse_tensor* t, const enum numeric_type target_dtype);
+
+
+//________________________________________________________________________________________________________________________
+//
+
 // binary operations
 
 void block_sparse_tensor_scalar_multiply_add(const void* alpha, const struct block_sparse_tensor* s, struct block_sparse_tensor* t);

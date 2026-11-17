@@ -1,6 +1,6 @@
 import numpy as np
-from mps import MPS
-from mpo import MPO
+from mps import MPS, mps_merge_tensor_pair, mps_split_tensor_svd
+from mpo import MPO, mpo_merge_tensor_pair
 from chain_ops import (
         contraction_operator_step_right,
         contraction_operator_step_left,
@@ -99,6 +99,104 @@ def tdvp_singlesite(hamiltonian: MPO, psi: MPS, dt: float | complex,
             # evolve psi.a[i-1] forward in time by half a time step
             psi.a[i-1] = _local_hamiltonian_step(
                 lblocks[i-1], rblocks[i-1], hamiltonian.a[i-1], psi.a[i-1], 0.5*dt, numiter_lanczos)
+
+    # re-absorb norm factor of initial state
+    psi.a[0] *= nrm
+
+
+def tdvp_twosite(hamiltonian: MPO, psi: MPS, dt: float | complex, numsteps: int,
+                 numiter_lanczos: int = 25, tol_split: float = 0):
+    """
+    Symmetric two-site TDVP integration.
+    `psi` is overwritten in-place with the time-evolved state.
+
+    Args:
+        hamiltonian: Hamiltonian as MPO
+        psi: initial state as MPS
+        dt: time step; for real-time evolution, use purely imaginary dt
+        numsteps: number of time steps
+        numiter_lanczos: number of Lanczos iterations for each site-local step
+        tol_split: tolerance for SVD-splitting of neighboring MPS tensors
+
+    Reference:
+        J. Haegeman, C. Lubich, I. Oseledets, B. Vandereycken, F. Verstraete
+        Unifying time evolution and optimization with matrix product states
+        Phys. Rev. B 94, 165116 (2016) (arXiv:1408.5056)
+    """
+    # number of lattice sites
+    nsites = hamiltonian.nsites
+    assert nsites == psi.nsites
+    assert nsites >= 2
+
+    # right-normalize input matrix product state
+    nrm = psi.orthonormalize(mode="right")
+
+    # left and right operator blocks
+    # initialize leftmost block by 1x1x1 identity
+    rblocks = compute_right_operator_blocks(psi, hamiltonian)
+    lblocks = [None for _ in range(nsites)]
+    lblocks[0] = np.array([[[1]]], dtype=rblocks[0].dtype)
+
+    # consistency check
+    for i, rb in enumerate(rblocks):
+        assert is_qsparse(rb, [psi.qbonds[i+1], hamiltonian.qbonds[i+1], -psi.qbonds[i+1]]), \
+            "sparsity pattern of operator blocks must match quantum numbers"
+
+    h2 = [mpo_merge_tensor_pair(hamiltonian.a[i], hamiltonian.a[i+1]) for i in range(nsites - 1)]
+
+    for _ in range(numsteps):
+
+        # sweep from left to right
+        for i in range(nsites - 2):
+            # merge neighboring tensors
+            a_cur = mps_merge_tensor_pair(psi.a[i], psi.a[i+1])
+            # evolve a_cur forward in time by half a time step
+            a_cur = _local_hamiltonian_step(
+                lblocks[i], rblocks[i+1], h2[i], a_cur, 0.5*dt, numiter_lanczos)
+            # split `a_cur`
+            psi.a[i], psi.a[i+1], psi.qbonds[i+1] = mps_split_tensor_svd(
+                a_cur, psi.qsite, psi.qsite,
+                (psi.qbonds[i], psi.qbonds[i+2]), "right", tol=tol_split)
+            # update the left blocks
+            lblocks[i+1] = contraction_operator_step_left(
+                psi.a[i], psi.a[i], hamiltonian.a[i], lblocks[i])
+            # evolve psi.a[i+1] backward in time by half a time step
+            psi.a[i+1] = _local_hamiltonian_step(
+                lblocks[i+1], rblocks[i+1], hamiltonian.a[i+1],
+                psi.a[i+1], -0.5*dt, numiter_lanczos)
+
+        # rightmost tensor pair
+        i = nsites - 2
+        # merge neighboring tensors
+        a_cur = mps_merge_tensor_pair(psi.a[i], psi.a[i+1])
+        # evolve a_cur forward in time by a full time step
+        a_cur = _local_hamiltonian_step(
+            lblocks[i], rblocks[i+1], h2[i], a_cur, dt, numiter_lanczos)
+        # split `a_cur`
+        psi.a[i], psi.a[i+1], psi.qbonds[i+1] = mps_split_tensor_svd(
+            a_cur, psi.qsite, psi.qsite, [psi.qbonds[i], psi.qbonds[i+2]], "left", tol=tol_split)
+        # update the right blocks
+        rblocks[i] = contraction_operator_step_right(
+            psi.a[i+1], psi.a[i+1], hamiltonian.a[i+1], rblocks[i+1])
+
+        # sweep from right to left
+        for i in reversed(range(nsites - 2)):
+            # evolve psi.a[i+1] backward in time by half a time step
+            psi.a[i+1] = _local_hamiltonian_step(
+                lblocks[i+1], rblocks[i+1], hamiltonian.a[i+1],
+                psi.a[i+1], -0.5*dt, numiter_lanczos)
+            # merge neighboring tensors
+            a_cur = mps_merge_tensor_pair(psi.a[i], psi.a[i+1])
+            # evolve a_cur forward in time by half a time step
+            a_cur = _local_hamiltonian_step(
+                lblocks[i], rblocks[i+1], h2[i], a_cur, 0.5*dt, numiter_lanczos)
+            # split `a_cur`
+            psi.a[i], psi.a[i+1], psi.qbonds[i+1] = mps_split_tensor_svd(
+                a_cur, psi.qsite, psi.qsite,
+                [psi.qbonds[i], psi.qbonds[i+2]], "left", tol=tol_split)
+            # update the right blocks
+            rblocks[i] = contraction_operator_step_right(
+                psi.a[i+1], psi.a[i+1], hamiltonian.a[i+1], rblocks[i+1])
 
     # re-absorb norm factor of initial state
     psi.a[0] *= nrm

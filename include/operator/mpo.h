@@ -71,6 +71,14 @@ static inline ct_long mpo_bond_dim(const struct mpo* mpo, const int i)
 //________________________________________________________________________________________________________________________
 //
 
+// numeric type casting
+
+void mpo_cast_dtype(struct mpo* mpo, const enum numeric_type target_dtype);
+
+
+//________________________________________________________________________________________________________________________
+//
+
 // conversion to a matrix (intended for testing)
 
 void mpo_merge_tensor_pair(const struct block_sparse_tensor* a0, const struct block_sparse_tensor* a1, struct block_sparse_tensor* a);

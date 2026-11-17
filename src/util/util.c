@@ -226,3 +226,196 @@ double norm2(const enum numeric_type dtype, const ct_long n, const void* x)
 		}
 	}
 }
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Copy and type-cast entries from a source array into a destination array.
+///
+void memcast_dtype(void* restrict dst_data, const enum numeric_type dst_dtype, const void* restrict src_data, const enum numeric_type src_dtype, const ct_long nelem)
+{
+	switch (src_dtype)
+	{
+		case CT_SINGLE_REAL:
+		{
+			const float* s = src_data;
+
+			switch (dst_dtype)
+			{
+				case CT_SINGLE_REAL:
+				{
+					memcpy(dst_data, src_data, nelem * sizeof(float));
+					break;
+				}
+				case CT_DOUBLE_REAL:
+				{
+					double* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_SINGLE_COMPLEX:
+				{
+					scomplex* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_DOUBLE_COMPLEX:
+				{
+					dcomplex* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				default:
+				{
+					// unknown data type
+					assert(false);
+				}
+			}
+
+			break;
+		}
+		case CT_DOUBLE_REAL:
+		{
+			const double* s = src_data;
+
+			switch (dst_dtype)
+			{
+				case CT_SINGLE_REAL:
+				{
+					float* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_DOUBLE_REAL:
+				{
+					memcpy(dst_data, src_data, nelem * sizeof(double));
+					break;
+				}
+				case CT_SINGLE_COMPLEX:
+				{
+					scomplex* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_DOUBLE_COMPLEX:
+				{
+					dcomplex* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				default:
+				{
+					// unknown data type
+					assert(false);
+				}
+			}
+
+			break;
+		}
+		case CT_SINGLE_COMPLEX:
+		{
+			const scomplex* s = src_data;
+
+			switch (dst_dtype)
+			{
+				case CT_SINGLE_REAL:
+				{
+					float* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_DOUBLE_REAL:
+				{
+					double* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_SINGLE_COMPLEX:
+				{
+					memcpy(dst_data, src_data, nelem * sizeof(scomplex));
+					break;
+				}
+				case CT_DOUBLE_COMPLEX:
+				{
+					dcomplex* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				default:
+				{
+					// unknown data type
+					assert(false);
+				}
+			}
+
+			break;
+		}
+		case CT_DOUBLE_COMPLEX:
+		{
+			const dcomplex* s = src_data;
+
+			switch (dst_dtype)
+			{
+				case CT_SINGLE_REAL:
+				{
+					float* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_DOUBLE_REAL:
+				{
+					double* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_SINGLE_COMPLEX:
+				{
+					scomplex* d = dst_data;
+					for (ct_long i = 0; i < nelem; i++) {
+						d[i] = s[i];
+					}
+					break;
+				}
+				case CT_DOUBLE_COMPLEX:
+				{
+					memcpy(dst_data, src_data, nelem * sizeof(dcomplex));
+					break;
+				}
+				default:
+				{
+					// unknown data type
+					assert(false);
+				}
+			}
+
+			break;
+		}
+		default:
+		{
+			// unknown data type
+			assert(false);
+		}
+	}
+}

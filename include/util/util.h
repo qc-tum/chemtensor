@@ -91,3 +91,10 @@ double uniform_distance(const enum numeric_type dtype, const ct_long n, const vo
 float norm2f(const enum numeric_type dtype, const ct_long n, const void* x);
 
 double norm2(const enum numeric_type dtype, const ct_long n, const void* x);
+
+
+//________________________________________________________________________________________________________________________
+//
+
+
+void memcast_dtype(void* dst_data, const enum numeric_type dst_dtype, const void* src_data, const enum numeric_type src_dtype, const ct_long nelem);
