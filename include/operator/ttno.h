@@ -28,6 +28,9 @@ struct ttno_assembly
 void delete_ttno_assembly(struct ttno_assembly* assembly);
 
 
+void ttno_assembly_cast_dtype(struct ttno_assembly* assembly, const enum numeric_type target_dtype);
+
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Tree tensor network operator (TTNO) data structure.

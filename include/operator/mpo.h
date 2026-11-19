@@ -28,6 +28,9 @@ struct mpo_assembly
 void delete_mpo_assembly(struct mpo_assembly* assembly);
 
 
+void mpo_assembly_cast_dtype(struct mpo_assembly* assembly, const enum numeric_type target_dtype);
+
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Matrix product operator (MPO) data structure.

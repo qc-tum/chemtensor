@@ -29,6 +29,35 @@ void delete_mpo_assembly(struct mpo_assembly* assembly)
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Type-cast the local operators and coefficients of the matrix product operator assembly.
+///
+void mpo_assembly_cast_dtype(struct mpo_assembly* assembly, const enum numeric_type target_dtype)
+{
+	if (target_dtype == assembly->dtype) {
+		return;
+	}
+
+	// local operator map
+	for (int i = 0; i < assembly->num_local_ops; i++)
+	{
+		struct dense_tensor new_op;
+		dense_tensor_cast_dtype(&assembly->opmap[i], target_dtype, &new_op);
+		delete_dense_tensor(&assembly->opmap[i]);
+		assembly->opmap[i] = new_op;  // copy internal data pointers
+	}
+
+	// coefficient map
+	void* new_coeffmap = ct_malloc(assembly->num_coeffs * sizeof_numeric_type(target_dtype));
+	memcast_dtype(new_coeffmap, target_dtype, assembly->coeffmap, assembly->dtype, assembly->num_coeffs);
+	ct_free(assembly->coeffmap);
+	assembly->coeffmap = new_coeffmap;
+
+	assembly->dtype = target_dtype;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Allocate memory for a matrix product operator. 'dim_bonds' and 'qbonds' must be arrays of length 'nsites + 1'.
 ///
 void allocate_mpo(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mpo* mpo)

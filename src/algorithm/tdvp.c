@@ -474,7 +474,7 @@ int tdvp_singlesite(const struct mpo* hamiltonian, const void* dt, const int num
 ///
 void tdvp_twosite_default_options(struct tdvp_twosite_options* options)
 {
-	options->numiter_lanczos = 25;
+	options->numiter_lanczos = 20;
 	options->tol_split       = 1e-10;
 	options->max_vdim        = 256;
 }

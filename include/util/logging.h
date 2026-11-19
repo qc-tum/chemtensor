@@ -1,6 +1,8 @@
 /// \file logging.h
 /// \brief Logging and progress reporting.
 
+#pragma once
+
 #include <stdio.h>
 
 

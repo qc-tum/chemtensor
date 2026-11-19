@@ -14,9 +14,11 @@
 #include "ttno.h"
 #include "hamiltonian.h"
 #include "dmrg.h"
+#include "tdvp.h"
 #include "gradient.h"
 #include "bug.h"
 #include "aligned_memory.h"
+#include "logging.h"
 
 
 static inline enum NPY_TYPES numeric_to_numpy_type(const enum numeric_type dtype)
@@ -83,6 +85,104 @@ static inline int parse_data_type(const char* dtype_string, const char* err_stri
 }
 
 
+//________________________________________________________________________________________________________________________
+///
+/// \brief Convert a Python number to a scalar of numeric data type 'dtype', stored in 'ret'.
+///
+static int parse_numeric_scalar(PyObject* py_scalar, const enum numeric_type dtype, const char* name, void* ret)
+{
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:
+		{
+			double x = PyFloat_AsDouble(py_scalar);
+			if (PyErr_Occurred())
+			{
+				char msg[1024];
+				sprintf(msg, "cannot interpret '%s' as a real number", name);
+				PyErr_SetString(PyExc_ValueError, msg);
+				return -1;
+			}
+			*((float*)ret) = (float)x;
+			return 0;
+		}
+		case CT_DOUBLE_REAL:
+		{
+			double x = PyFloat_AsDouble(py_scalar);
+			if (PyErr_Occurred())
+			{
+				char msg[1024];
+				sprintf(msg, "cannot interpret '%s' as a real number", name);
+				PyErr_SetString(PyExc_ValueError, msg);
+				return -1;
+			}
+			*((double*)ret) = x;
+			return 0;
+		}
+		case CT_SINGLE_COMPLEX:
+		{
+			Py_complex x = PyComplex_AsCComplex(py_scalar);
+			if (PyErr_Occurred())
+			{
+				char msg[1024];
+				sprintf(msg, "cannot interpret '%s' as a complex number", name);
+				PyErr_SetString(PyExc_ValueError, msg);
+				return -1;
+			}
+			*((scomplex*)ret) = CMPLXF((float)x.real, (float)x.imag);
+			return 0;
+		}
+		case CT_DOUBLE_COMPLEX:
+		{
+			Py_complex x = PyComplex_AsCComplex(py_scalar);
+			if (PyErr_Occurred())
+			{
+				char msg[1024];
+				sprintf(msg, "cannot interpret '%s' as a complex number", name);
+				PyErr_SetString(PyExc_ValueError, msg);
+				return -1;
+			}
+			*((dcomplex*)ret) = CMPLX(x.real, x.imag);
+			return 0;
+		}
+		default:
+		{
+			// unknown data type
+			PyErr_SetString(PyExc_RuntimeError, "internal data type error");
+			return -1;
+		}
+	}
+}
+
+
+static inline int parse_verbosity_level(const char* level_string, const char* err_string, enum verbosity_level* level)
+{
+	if ((strcmp(level_string, "none") == 0)
+	 || (strcmp(level_string, "None") == 0))
+	{
+		*level = CT_VERBOSITY_NONE;
+		return 0;
+	}
+	if ((strcmp(level_string, "basic") == 0)
+	 || (strcmp(level_string, "Basic") == 0))
+	{
+		*level = CT_VERBOSITY_BASIC;
+		return 0;
+	}
+	if ((strcmp(level_string, "timing") == 0)
+	 || (strcmp(level_string, "Timing") == 0))
+	{
+		*level = CT_VERBOSITY_TIMING;
+		return 0;
+	}
+
+	char msg[1024];
+	sprintf(msg, "%s; use \"none\", \"basic\" or \"timing\"", err_string);
+	PyErr_SetString(PyExc_ValueError, msg);
+	return -1;
+}
+
+
 static inline int parse_abelian_symmetry(const char* symm_string, const char* err_string, enum abelian_symmetry* symm)
 {
 	if ((strcmp(symm_string, "none") == 0)
@@ -123,6 +223,20 @@ static const char* abelian_symmetry_strings[NUM_ABELIAN_SYMMETRIES] = {
 	"Z_2",
 	"U(1) x U(1)",
 };
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Issue a Python warning if a type-cast from 'src_dtype' to 'dst_dtype' discards imaginary parts.
+/// Returns -1 if the warning has been turned into an exception, and 0 otherwise.
+///
+static inline int warn_complex_to_real_cast(const enum numeric_type src_dtype, const enum numeric_type dst_dtype)
+{
+	if (is_complex_numeric_type(src_dtype) && is_real_numeric_type(dst_dtype)) {
+		return PyErr_WarnEx(PyExc_RuntimeWarning, "casting from a complex to a real data type discards the imaginary parts", 1);
+	}
+	return 0;
+}
 
 
 //________________________________________________________________________________________________________________________
@@ -198,6 +312,33 @@ static PyObject* PyMPS_bond_quantum_numbers(PyMPSObject* self, PyObject* args)
 }
 
 
+static PyObject* PyMPS_cast_dtype(PyMPSObject* self, PyObject* args)
+{
+	if (self->mps.a == NULL) {
+		PyErr_SetString(PyExc_ValueError, "MPS has not been initialized yet");
+		return NULL;
+	}
+
+	const char* dtype_string;
+	if (!PyArg_ParseTuple(args, "s", &dtype_string)) {
+		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: cast_dtype(dtype)");
+		return NULL;
+	}
+	enum numeric_type dtype;
+	if (parse_data_type(dtype_string, "unrecognized 'dtype' argument", &dtype) < 0) {
+		return NULL;
+	}
+
+	if (warn_complex_to_real_cast(self->mps.a[0].dtype, dtype) < 0) {
+		return NULL;
+	}
+
+	mps_cast_dtype(&self->mps, dtype);
+
+	Py_RETURN_NONE;
+}
+
+
 static PyObject* PyMPS_to_statevector(PyMPSObject* self, PyObject* Py_UNUSED(args))
 {
 	if (self->mps.a == NULL) {
@@ -238,6 +379,12 @@ static PyMethodDef PyMPS_methods[] = {
 		.ml_meth  = (PyCFunction)PyMPS_bond_quantum_numbers,
 		.ml_flags = METH_VARARGS,
 		.ml_doc   = "Return the quantum numbers of the i-th virtual bond.",
+	},
+	{
+		.ml_name  = "cast_dtype",
+		.ml_meth  = (PyCFunction)PyMPS_cast_dtype,
+		.ml_flags = METH_VARARGS,
+		.ml_doc   = "Type-cast the matrix product state tensor entries in-place.\nSyntax: cast_dtype(dtype: str), with dtype one of \"float32\", \"float64\", \"complex64\" or \"complex128\"",
 	},
 	{
 		.ml_name  = "to_statevector",
@@ -780,6 +927,34 @@ static PyObject* PyMPO_bond_quantum_numbers(PyMPOObject* self, PyObject* args)
 }
 
 
+static PyObject* PyMPO_cast_dtype(PyMPOObject* self, PyObject* args)
+{
+	if (self->mpo.a == NULL) {
+		PyErr_SetString(PyExc_ValueError, "MPO has not been initialized yet");
+		return NULL;
+	}
+
+	const char* dtype_string;
+	if (!PyArg_ParseTuple(args, "s", &dtype_string)) {
+		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: cast_dtype(dtype)");
+		return NULL;
+	}
+	enum numeric_type dtype;
+	if (parse_data_type(dtype_string, "unrecognized 'dtype' argument", &dtype) < 0) {
+		return NULL;
+	}
+
+	if (warn_complex_to_real_cast(self->mpo.a[0].dtype, dtype) < 0) {
+		return NULL;
+	}
+
+	mpo_assembly_cast_dtype(&self->assembly, dtype);
+	mpo_cast_dtype(&self->mpo, dtype);
+
+	Py_RETURN_NONE;
+}
+
+
 static PyObject* PyMPO_to_matrix(PyMPOObject* self, PyObject* Py_UNUSED(args))
 {
 	if (self->mpo.a == NULL) {
@@ -820,6 +995,12 @@ static PyMethodDef PyMPO_methods[] = {
 		.ml_meth  = (PyCFunction)PyMPO_bond_quantum_numbers,
 		.ml_flags = METH_VARARGS,
 		.ml_doc   = "Return the quantum numbers of the i-th virtual bond.",
+	},
+	{
+		.ml_name  = "cast_dtype",
+		.ml_meth  = (PyCFunction)PyMPO_cast_dtype,
+		.ml_flags = METH_VARARGS,
+		.ml_doc   = "Type-cast the matrix product operator tensor entries and coefficients in-place.\nSyntax: cast_dtype(dtype: str), with dtype one of \"float32\", \"float64\", \"complex64\" or \"complex128\"",
 	},
 	{
 		.ml_name  = "to_matrix",
@@ -1321,6 +1502,33 @@ static PyObject* PyTTNS_bond_quantum_numbers(PyTTNSObject* self, PyObject* args)
 }
 
 
+static PyObject* PyTTNS_cast_dtype(PyTTNSObject* self, PyObject* args)
+{
+	if (self->ttns.a == NULL) {
+		PyErr_SetString(PyExc_ValueError, "TTNS has not been initialized yet");
+		return NULL;
+	}
+
+	const char* dtype_string;
+	if (!PyArg_ParseTuple(args, "s", &dtype_string)) {
+		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: cast_dtype(dtype)");
+		return NULL;
+	}
+	enum numeric_type dtype;
+	if (parse_data_type(dtype_string, "unrecognized 'dtype' argument", &dtype) < 0) {
+		return NULL;
+	}
+
+	if (warn_complex_to_real_cast(self->ttns.a[0].dtype, dtype) < 0) {
+		return NULL;
+	}
+
+	ttns_cast_dtype(&self->ttns, dtype);
+
+	Py_RETURN_NONE;
+}
+
+
 static PyObject* PyTTNS_to_statevector(PyTTNSObject* self, PyObject* Py_UNUSED(args))
 {
 	if (self->ttns.a == NULL) {
@@ -1373,6 +1581,12 @@ static PyMethodDef PyTTNS_methods[] = {
 		.ml_meth  = (PyCFunction)PyTTNS_bond_quantum_numbers,
 		.ml_flags = METH_VARARGS,
 		.ml_doc   = "Return the quantum numbers of the virtual bond between two neighboring sites.",
+	},
+	{
+		.ml_name  = "cast_dtype",
+		.ml_meth  = (PyCFunction)PyTTNS_cast_dtype,
+		.ml_flags = METH_VARARGS,
+		.ml_doc   = "Type-cast the tree tensor network state tensor entries in-place.\nSyntax: cast_dtype(dtype: str), with dtype one of \"float32\", \"float64\", \"complex64\" or \"complex128\"",
 	},
 	{
 		.ml_name  = "to_statevector",
@@ -1715,6 +1929,34 @@ static PyObject* PyTTNO_bond_quantum_numbers(PyTTNOObject* self, PyObject* args)
 }
 
 
+static PyObject* PyTTNO_cast_dtype(PyTTNOObject* self, PyObject* args)
+{
+	if (self->ttno.a == NULL) {
+		PyErr_SetString(PyExc_ValueError, "TTNO has not been initialized yet");
+		return NULL;
+	}
+
+	const char* dtype_string;
+	if (!PyArg_ParseTuple(args, "s", &dtype_string)) {
+		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: cast_dtype(dtype)");
+		return NULL;
+	}
+	enum numeric_type dtype;
+	if (parse_data_type(dtype_string, "unrecognized 'dtype' argument", &dtype) < 0) {
+		return NULL;
+	}
+
+	if (warn_complex_to_real_cast(self->ttno.a[0].dtype, dtype) < 0) {
+		return NULL;
+	}
+
+	ttno_assembly_cast_dtype(&self->assembly, dtype);
+	ttno_cast_dtype(&self->ttno, dtype);
+
+	Py_RETURN_NONE;
+}
+
+
 static PyObject* PyTTNO_to_matrix(PyTTNOObject* self, PyObject* Py_UNUSED(args))
 {
 	if (self->ttno.a == NULL) {
@@ -1761,6 +2003,12 @@ static PyMethodDef PyTTNO_methods[] = {
 		.ml_meth  = (PyCFunction)PyTTNO_bond_quantum_numbers,
 		.ml_flags = METH_VARARGS,
 		.ml_doc   = "Return the quantum numbers of the virtual bond between two neighboring sites.",
+	},
+	{
+		.ml_name  = "cast_dtype",
+		.ml_meth  = (PyCFunction)PyTTNO_cast_dtype,
+		.ml_flags = METH_VARARGS,
+		.ml_doc   = "Type-cast the tree tensor network operator tensor entries and coefficients in-place.\nSyntax: cast_dtype(dtype: str), with dtype one of \"float32\", \"float64\", \"complex64\" or \"complex128\"",
 	},
 	{
 		.ml_name  = "to_matrix",
@@ -3369,8 +3617,8 @@ static PyObject* Py_dmrg(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kw
 
 	// parse input arguments
 	char* kwlist[] = { "", "delta_en_tol", "max_num_sweeps", "maxiter_lanczos", "tol_split", "max_vdim", "qnum_sector", "rng_seed", NULL };
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|diidlil", kwlist,
-			&py_mpo,
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|diidlil", kwlist,
+			&PyMPOType, &py_mpo,
 			&options.delta_en_tol,
 			&options.max_num_sweeps,
 			&options.maxiter_lanczos,
@@ -3444,7 +3692,12 @@ static PyObject* Py_dmrg(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kw
 
 	// run two-site DMRG
 	struct dmrg_twosite_info info;
-	int ret = dmrg_twosite(&py_mpo->mpo, &options, &py_psi->mps, &info);
+	int ret;
+	// release the global interpreter lock (GIL) while running the C code (which does not access any Python objects),
+	// such that, e.g., Jupyter can forward the progress output immediately
+	Py_BEGIN_ALLOW_THREADS
+	ret = dmrg_twosite(&py_mpo->mpo, &options, &py_psi->mps, &info);
+	Py_END_ALLOW_THREADS
 	if (ret < 0) {
 		delete_dmrg_twosite_info(&info);
 		PyMPS_dealloc(py_psi);
@@ -3489,6 +3742,123 @@ static PyObject* Py_dmrg(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kw
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Two-site TDVP time evolution algorithm, updating the MPS 'psi' in-place.
+///
+static PyObject* Py_tdvp(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kwargs)
+{
+	// MPO representing the Hamiltonian
+	PyMPOObject* py_mpo;
+	// MPS representing the state, will be updated in-place
+	PyMPSObject* py_psi;
+	// time step
+	PyObject* py_dt;
+	// number of time steps
+	int num_steps;
+	// TDVP options
+	struct tdvp_twosite_options options;
+	tdvp_twosite_default_options(&options);
+
+	// parse input arguments
+	char* kwlist[] = { "", "", "", "", "numiter_lanczos", "tol_split", "max_vdim", NULL };
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!OiO!|idl", kwlist,
+			&PyMPOType, &py_mpo,
+			&py_dt,
+			&num_steps,
+			&PyMPSType, &py_psi,
+			&options.numiter_lanczos,
+			&options.tol_split,
+			&options.max_vdim)) {
+		char msg[1024];
+		sprintf(msg, "error parsing input; syntax: tdvp(mpo: MPO, dt, num_steps: int, psi: MPS, numiter_lanczos=%i, tol_split=%g, max_vdim=%li)",
+			options.numiter_lanczos,
+			options.tol_split,
+			options.max_vdim);
+		PyErr_SetString(PyExc_SyntaxError, msg);
+		return NULL;
+	}
+	if (py_mpo->mpo.a == NULL) {
+		PyErr_SetString(PyExc_ValueError, "MPO object has not been initialized yet");
+		return NULL;
+	}
+	if (py_psi->mps.a == NULL) {
+		PyErr_SetString(PyExc_ValueError, "MPS object has not been initialized yet");
+		return NULL;
+	}
+	if (py_mpo->mpo.nsites != py_psi->mps.nsites) {
+		char msg[1024];
+		sprintf(msg, "number of lattice sites of MPO (%i) and MPS (%i) do not agree", py_mpo->mpo.nsites, py_psi->mps.nsites);
+		PyErr_SetString(PyExc_ValueError, msg);
+		return NULL;
+	}
+	if (py_mpo->mpo.nsites < 2) {
+		PyErr_SetString(PyExc_ValueError, "two-site TDVP requires at least two lattice sites");
+		return NULL;
+	}
+	if (py_mpo->mpo.d != py_psi->mps.d) {
+		char msg[1024];
+		sprintf(msg, "local physical dimensions of MPO (%li) and MPS (%li) do not agree", py_mpo->mpo.d, py_psi->mps.d);
+		PyErr_SetString(PyExc_ValueError, msg);
+		return NULL;
+	}
+	if (py_mpo->mpo.symm != py_psi->mps.symm) {
+		PyErr_SetString(PyExc_ValueError, "symmetries of MPO and MPS do not agree");
+		return NULL;
+	}
+	if (!qnumber_all_equal(py_mpo->mpo.d, py_mpo->mpo.qsite, py_psi->mps.qsite)) {
+		PyErr_SetString(PyExc_ValueError, "physical quantum numbers of MPO and MPS do not agree");
+		return NULL;
+	}
+	if (py_mpo->mpo.a[0].dtype != py_psi->mps.a[0].dtype) {
+		PyErr_SetString(PyExc_ValueError, "numeric data types of MPO and MPS do not agree");
+		return NULL;
+	}
+	ct_numeric dt;
+	if (parse_numeric_scalar(py_dt, py_psi->mps.a[0].dtype, "dt", dt) < 0) {
+		return NULL;
+	}
+	if (num_steps < 0) {
+		char msg[1024];
+		sprintf(msg, "'num_steps' must be a non-negative integer, received %i", num_steps);
+		PyErr_SetString(PyExc_ValueError, msg);
+		return NULL;
+	}
+	if (options.numiter_lanczos <= 0) {
+		char msg[1024];
+		sprintf(msg, "'numiter_lanczos' must be a positive integer, received %i", options.numiter_lanczos);
+		PyErr_SetString(PyExc_ValueError, msg);
+		return NULL;
+	}
+	if (options.tol_split < 0 || options.tol_split > 1) {
+		char msg[1024];
+		sprintf(msg, "'tol_split' must be in the interval [0, 1], received %g", options.tol_split);
+		PyErr_SetString(PyExc_ValueError, msg);
+		return NULL;
+	}
+	if (options.max_vdim <= 0) {
+		char msg[1024];
+		sprintf(msg, "'max_vdim' must be a positive integer, received %li", options.max_vdim);
+		PyErr_SetString(PyExc_ValueError, msg);
+		return NULL;
+	}
+
+	// run two-site TDVP
+	int ret;
+	// release the global interpreter lock (GIL) while running the C code (which does not access any Python objects),
+	// such that, e.g., Jupyter can forward the progress output immediately
+	Py_BEGIN_ALLOW_THREADS
+	ret = tdvp_twosite(&py_mpo->mpo, dt, num_steps, &options, &py_psi->mps);
+	Py_END_ALLOW_THREADS
+	if (ret < 0) {
+		PyErr_SetString(PyExc_RuntimeError, "two-site TDVP failed internally");
+		return NULL;
+	}
+
+	Py_RETURN_NONE;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Compute the value and gradient of `<chi | op | psi>` with respect to the internal MPO coefficients.
 ///
 static PyObject* Py_operator_average_coefficient_gradient(PyObject* Py_UNUSED(self), PyObject* args)
@@ -3499,8 +3869,11 @@ static PyObject* Py_operator_average_coefficient_gradient(PyObject* Py_UNUSED(se
 	PyMPSObject* py_chi;
 
 	// parse input arguments
-	if (!PyArg_ParseTuple(args, "OOO", &py_op, &py_psi, &py_chi)) {
-		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: operator_average_coefficient_gradient(op: MPO, psi: MPS: chi: MPS)");
+	if (!PyArg_ParseTuple(args, "O!O!O!",
+		&PyMPOType, &py_op,
+		&PyMPSType, &py_psi,
+		&PyMPSType, &py_chi)) {
+		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: operator_average_coefficient_gradient(op: MPO, psi: MPS, chi: MPS)");
 		return NULL;
 	}
 
@@ -3598,9 +3971,9 @@ static PyObject* Py_bug_tree_time_step(PyObject* Py_UNUSED(self), PyObject* args
 
 	// parse input arguments
 	char* kwlist[] = { "", "", "", "", "", "rel_tol_compress", "max_vdim", NULL };
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOiOd|dl", kwlist,
-			&py_state,
-			&py_op,
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!O!iOd|dl", kwlist,
+			&PyTTNSType, &py_state,
+			&PyTTNOType, &py_op,
 			&i_root,
 			&py_prefactor,
 			&dt,
@@ -3632,57 +4005,8 @@ static PyObject* Py_bug_tree_time_step(PyObject* Py_UNUSED(self), PyObject* args
 		return NULL;
 	}
 	ct_numeric prefactor;
-	{
-		switch (py_state->ttns.a[0].dtype)
-		{
-			case CT_SINGLE_REAL:
-			{
-				float p = (float)PyFloat_AsDouble(py_prefactor);
-				if (PyErr_Occurred()) {
-					PyErr_SetString(PyExc_ValueError, "cannot interpret 'prefactor' as a float value");
-					return NULL;
-				}
-				*((float*)prefactor) = p;
-				break;
-			}
-			case CT_DOUBLE_REAL:
-			{
-				double p = PyFloat_AsDouble(py_prefactor);
-				if (PyErr_Occurred()) {
-					PyErr_SetString(PyExc_ValueError, "cannot interpret 'prefactor' as a double value");
-					return NULL;
-				}
-				*((double*)prefactor) = p;
-				break;
-			}
-			case CT_SINGLE_COMPLEX:
-			{
-				Py_complex p = PyComplex_AsCComplex(py_prefactor);
-				if (PyErr_Occurred()) {
-					PyErr_SetString(PyExc_ValueError, "cannot interpret 'prefactor' as a complex number");
-					return NULL;
-				}
-				scomplex p_single = CMPLXF((float)p.real, (float)p.imag);
-				*((scomplex*)prefactor) = p_single;
-				break;
-			}
-			case CT_DOUBLE_COMPLEX:
-			{
-				Py_complex p = PyComplex_AsCComplex(py_prefactor);
-				if (PyErr_Occurred()) {
-					PyErr_SetString(PyExc_ValueError, "cannot interpret 'prefactor' as a complex number");
-					return NULL;
-				}
-				*((Py_complex*)prefactor) = p;
-				break;
-			}
-			default:
-			{
-				// unknown data type
-				PyErr_SetString(PyExc_RuntimeError, "internal data type error");
-				return NULL;
-			}
-		}
+	if (parse_numeric_scalar(py_prefactor, py_state->ttns.a[0].dtype, "prefactor", prefactor) < 0) {
+		return NULL;
 	}
 	if (rel_tol_compress < 0) {
 		char msg[1024];
@@ -3697,11 +4021,39 @@ static PyObject* Py_bug_tree_time_step(PyObject* Py_UNUSED(self), PyObject* args
 		return NULL;
 	}
 
-	int ret = bug_tree_time_step(&py_op->ttno, i_root, prefactor, dt, rel_tol_compress, max_vdim, &py_state->ttns);
+	int ret;
+	// release the global interpreter lock (GIL) while running the C code (which does not access any Python objects),
+	// such that, e.g., Jupyter can forward the progress output immediately
+	Py_BEGIN_ALLOW_THREADS
+	ret = bug_tree_time_step(&py_op->ttno, i_root, prefactor, dt, rel_tol_compress, max_vdim, &py_state->ttns);
+	Py_END_ALLOW_THREADS
 	if (ret < 0) {
 		PyErr_SetString(PyExc_RuntimeError, "bug_tree_time_step failed internally");
 		return NULL;
 	}
+
+	Py_RETURN_NONE;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Set the ChemTensor verbosity level.
+///
+static PyObject* Py_set_verbosity(PyObject* Py_UNUSED(self), PyObject* args)
+{
+	const char* level_string;
+	if (!PyArg_ParseTuple(args, "s", &level_string)) {
+		PyErr_SetString(PyExc_SyntaxError, "error parsing input; syntax: set_verbosity(level: str)");
+		return NULL;
+	}
+	enum verbosity_level level;
+	if (parse_verbosity_level(level_string, "unrecognized 'level' argument", &level) < 0) {
+		return NULL;
+	}
+
+	// actually set the global verbosity variable
+	ct_verbosity = level;
 
 	Py_RETURN_NONE;
 }
@@ -3801,6 +4153,12 @@ static PyMethodDef methods[] = {
 		.ml_doc   = "Run the two-site DMRG algorithm for the Hamiltonian provided as MPO.\nSyntax: dmrg(mpo, delta_en_tol=1e-8, max_num_sweeps=6, maxiter_lanczos=20, tol_split=1e-10, max_vdim=256, qnum_sector=0, rng_seed=42)",
 	},
 	{
+		.ml_name  = "tdvp",
+		.ml_meth  = (PyCFunction)Py_tdvp,
+		.ml_flags = METH_VARARGS | METH_KEYWORDS,
+		.ml_doc   = "Run the two-site TDVP algorithm for the Hamiltonian provided as MPO, updating the MPS 'psi' in-place by 'num_steps' time steps of size 'dt' (evolution operator exp(-dt H), i.e., use purely imaginary 'dt' for real-time evolution).\nSyntax: tdvp(mpo: MPO, dt, num_steps: int, psi: MPS, numiter_lanczos=20, tol_split=1e-10, max_vdim=256)",
+	},
+	{
 		.ml_name  = "operator_average_coefficient_gradient",
 		.ml_meth  = Py_operator_average_coefficient_gradient,
 		.ml_flags = METH_VARARGS,
@@ -3811,6 +4169,12 @@ static PyMethodDef methods[] = {
 		.ml_meth  = (PyCFunction)Py_bug_tree_time_step,
 		.ml_flags = METH_VARARGS | METH_KEYWORDS,
 		.ml_doc   = "Perform a Basis-Update and Galerkin (BUG) rank-adaptive tree tensor network integration step.\nSyntax: bug_tree_time_step(state: TTNS, op: TTNO, i_root: int, prefactor, dt: float, rel_tol_compress=1e-5, max_vdim=int_max)",
+	},
+	{
+		.ml_name  = "set_verbosity",
+		.ml_meth  = Py_set_verbosity,
+		.ml_flags = METH_VARARGS,
+		.ml_doc   = "Set the ChemTensor verbosity level.\nSyntax: set_verbosity(level: str), with level one of \"none\", \"basic\" or \"timing\"",
 	},
 	{
 		.ml_name  = "get_max_openmp_threads",
