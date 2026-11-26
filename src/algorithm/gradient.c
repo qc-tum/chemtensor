@@ -1,7 +1,7 @@
 /// \file gradient.c
 /// \brief Gradient computation for operators.
 
-#include <memory.h>
+#include <string.h>
 #include <assert.h>
 #include "gradient.h"
 #include "chain_ops.h"

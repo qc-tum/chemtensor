@@ -1,0 +1,230 @@
+/// \file gpu_linalg.h
+/// \brief C interface of the Mojo GPU linear algebra library (vector operations, reductions, index manipulations of tensors and matrix multiplication; implemented in gpu_linalg.mojo).
+///
+/// The GPU device context and tensors in GPU memory are represented by opaque handles,
+/// which stay alive until explicitly destroyed or freed. Tensor handles are raw device pointers
+/// with a single generic type for all numeric data types. Memory operations (allocation, deallocation,
+/// upload, download) work on raw bytes, while the numerical operations receive the numeric data type
+/// ('enum numeric_type' from 'numeric.h') as argument and interpret the memory accordingly.
+/// Tensor data is transferred between host and GPU only by explicit upload/download calls,
+/// such that intermediate results can remain in GPU memory. Matrices are stored in row-major order,
+/// and complex numbers as interleaved (real, imaginary) pairs, as for C99 complex arrays.
+///
+/// Functions returning 'int' return 0 on success and -1 on failure;
+/// functions returning a handle return NULL on failure.
+
+#pragma once
+
+#include "util.h"
+
+
+/// \brief Opaque handle of a GPU device context.
+typedef struct mojo_gpu_context mojo_gpu_context;
+
+/// \brief Opaque handle of a tensor in GPU memory, for any numeric data type
+/// (the raw device pointer; the size is not stored and must be passed in each call).
+typedef struct mojo_gpu_tensor mojo_gpu_tensor;
+
+
+//________________________________________________________________________________________________________________________
+//
+// device context
+//
+
+/// \brief Create a GPU device context, to be reused for all subsequent GPU calls.
+mojo_gpu_context* mojo_gpu_create_context(void);
+
+/// \brief Destroy a GPU device context (passing NULL is allowed). Free all tensors first.
+void mojo_gpu_destroy_context(mojo_gpu_context* ctx);
+
+/// \brief Wait until all enqueued GPU operations (e.g., matrix multiplications) have completed.
+int mojo_gpu_synchronize(mojo_gpu_context* ctx);
+
+
+//________________________________________________________________________________________________________________________
+//
+// memory operations (sizes in bytes)
+//
+
+/// \brief Allocate (uninitialized) GPU memory of 'num_bytes' bytes.
+mojo_gpu_tensor* mojo_gpu_tensor_malloc(mojo_gpu_context* ctx, ct_long num_bytes);
+
+/// \brief Allocate GPU memory of 'num_bytes' bytes, initialized with zeros (representing zero entries for all numeric data types).
+mojo_gpu_tensor* mojo_gpu_tensor_calloc(mojo_gpu_context* ctx, ct_long num_bytes);
+
+/// \brief Free the GPU memory of a tensor (passing NULL is allowed);
+/// 'num_bytes' must agree with the number of bytes used for allocation.
+void mojo_gpu_tensor_free(mojo_gpu_context* ctx, mojo_gpu_tensor* t, ct_long num_bytes);
+
+/// \brief Copy 'num_bytes' bytes from host memory to the GPU tensor; returns after the copy has completed.
+int mojo_gpu_tensor_upload(mojo_gpu_context* ctx, mojo_gpu_tensor* t, ct_long num_bytes, const void* data);
+
+/// \brief Copy 'num_bytes' bytes of the GPU tensor to host memory; waits for all preceding GPU operations to complete.
+int mojo_gpu_tensor_download(mojo_gpu_context* ctx, const mojo_gpu_tensor* t, ct_long num_bytes, void* data);
+
+/// \brief Enqueue a copy of 'num_bytes' bytes from the GPU tensor 'src' to the GPU tensor 'dst' (asynchronous, as 'memcpy'; the memory regions must not overlap).
+int mojo_gpu_tensor_memcpy(mojo_gpu_context* ctx, mojo_gpu_tensor* dst, const mojo_gpu_tensor* src, ct_long num_bytes);
+
+
+//________________________________________________________________________________________________________________________
+//
+// numerical operations
+//
+// The numeric data type 'dtype' specifies how the tensor entries are interpreted, and 'alpha' and 'beta'
+// point to scalars of type 'dtype' in host memory. The operations are enqueued on the GPU and run asynchronously.
+//
+
+/// \brief Enqueue y <- alpha x + y (as BLAS ?axpy with unit strides) for vectors of length n.
+/// As in BLAS, the function returns immediately (without accessing the vectors) if n <= 0 or alpha = 0.
+int mojo_gpu_axpy(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const void* alpha, const mojo_gpu_tensor* x, mojo_gpu_tensor* y);
+
+/// \brief Enqueue x <- alpha x (as BLAS ?scal with unit stride) for a vector of length n, where 'alpha' points to a scalar of type 'dtype'.
+/// As in BLAS, the function returns immediately (without accessing the vector) if n <= 0 or alpha = 1.
+int mojo_gpu_scal(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const void* alpha, mojo_gpu_tensor* x);
+
+/// \brief Enqueue x <- alpha x for a real factor 'alpha', which points to a real scalar of the same precision as 'dtype'
+/// (as BLAS ?scal for real and ?sscal / ?dscal for complex vectors).
+int mojo_gpu_rscal(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const void* alpha, mojo_gpu_tensor* x);
+
+/// \brief Enqueue the elementwise complex conjugation of the vector x of length n (no effect for real data types).
+int mojo_gpu_conj(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, mojo_gpu_tensor* x);
+
+/// \brief Compute the Euclidean norm of the vector x of length n (as BLAS ?nrm2 with unit stride), and store it as double in host memory 'result'.
+/// Overflow and underflow are avoided by the scaling algorithm of reference BLAS/LAPACK (Blue's algorithm, as in LAPACK 3.10 and later).
+/// Complex vectors are treated as real vectors of twice the length. In contrast to the other numerical operations,
+/// this function waits for the computation to complete (since the result is returned in host memory). For n <= 0, the result is zero.
+int mojo_gpu_nrm2(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, double* result);
+
+/// \brief Count the non-zero entries of the vector x of length n, and store the count in host memory 'result'.
+/// A complex entry is non-zero if its real or imaginary part is non-zero; NaN entries count as non-zero.
+/// As for 'mojo_gpu_nrm2', this function waits for the computation to complete. For n <= 0, the result is zero.
+int mojo_gpu_count_nonzero(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, ct_long* result);
+
+/// \brief Count the entries of the vector x of length n with absolute value greater than 'tol', and store the count in host memory 'result'
+/// (e.g., for testing whether a tensor is zero within a tolerance). The absolute value of an entry is computed in its precision (as 'fabs' or 'cabs')
+/// and compared with 'tol' in double precision; as for this comparison in C, NaN entries are not counted.
+/// As for 'mojo_gpu_nrm2', this function waits for the computation to complete. For n <= 0, the result is zero.
+int mojo_gpu_count_abs_greater(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, const double tol, ct_long* result);
+
+/// \brief Count the indices i with |x[i] - y[i]| > tol for the vectors x and y of length n, and store the count in host memory 'result'
+/// (e.g., for testing whether two tensors agree within a tolerance). Same conventions as for 'mojo_gpu_count_abs_greater';
+/// in particular, NaN differences are not counted.
+int mojo_gpu_count_abs_diff_greater(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, const mojo_gpu_tensor* y,
+	const double tol, ct_long* result);
+
+/// \brief Count the entries of the n x n matrix x deviating from the identity matrix by more than 'tol' in absolute value (i.e., |x[i, j] - delta_{ij}| > tol),
+/// and store the count in host memory 'result' (e.g., for testing whether a matrix is the identity within a tolerance).
+/// Same conventions as for 'mojo_gpu_count_abs_greater'; in particular, NaN entries are not counted.
+int mojo_gpu_count_identity_deviation(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, const double tol, ct_long* result);
+
+/// \brief Count the entries x[i, j] with i <= j of the n x n matrix x deviating from conj(x[j, i]) by more than 'tol' in absolute value
+/// (no conjugation for real data types), and store the count in host memory 'result' (e.g., for testing whether a matrix is self-adjoint within a tolerance).
+/// Same conventions as for 'mojo_gpu_count_abs_greater'; in particular, NaN deviations are not counted.
+int mojo_gpu_count_adjoint_deviation(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, const double tol, ct_long* result);
+
+/// \brief Compute the generalized trace (sum of the diagonal entries t[i, i, ..., i]) of a tensor of degree 'ndim' (between 1 and 8),
+/// whose dimensions 'dim' (array of length 'ndim' in host memory) must all agree, and store it as scalar of type 'dtype' in host memory 'result'.
+/// As for 'mojo_gpu_nrm2', this function waits for the computation to complete.
+int mojo_gpu_trace(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* dim, const mojo_gpu_tensor* t, void* result);
+
+/// \brief Enqueue setting the tensor 't' of degree 'ndim' (between 1 and 8), whose dimensions 'dim' (array of length 'ndim' in host memory)
+/// must all agree, to the identity operator: the diagonal entries t[i, i, ..., i] are set to one and all other entries to zero.
+int mojo_gpu_set_identity(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* dim, mojo_gpu_tensor* t);
+
+/// \brief Enqueue the "cyclic" partial trace r[j] = sum_k t[k, j, k], with the tensor 't' interpreted as row-major array of dimensions m x n x m
+/// and 'r' as vector of length n, overwriting 'r'. For tracing out the 'ndim_trace' leading with the 'ndim_trace' trailing axes of a tensor,
+/// m is the product of the traced dimensions and n the product of the remaining ones.
+/// 'r' does not need to be initialized, and must not overlap with 't'.
+int mojo_gpu_cyclic_partial_trace(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long m, ct_long n, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the "cyclic" partial trace as for 'mojo_gpu_cyclic_partial_trace', and add the result to 'r': r[j] += sum_k t[k, j, k].
+int mojo_gpu_cyclic_partial_trace_update(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long m, ct_long n, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the generalized transpose of the tensor 't' of degree 'ndim' with dimensions 'dim' (array of length 'ndim' in host memory):
+/// the i-th axis of the output tensor 'r' is the perm[i]-th axis of 't';
+/// 'perm' is an array of length 'ndim' in host memory. Axes of dimension 1 are removed and input axes which remain consecutive in the output
+/// are fused; the resulting effective degree must not exceed 8. 'r' must provide space for the same number of entries as 't' and must not overlap with it.
+int mojo_gpu_transpose(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const int* perm, const ct_long* dim, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the generalized conjugate transpose of the tensor 't', as 'mojo_gpu_transpose', with complex entries additionally conjugated
+/// in the same pass (equivalent to 'mojo_gpu_transpose' for real data types).
+int mojo_gpu_conjugate_transpose(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const int* perm, const ct_long* dim, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue slicing an axis of the tensor 't' by selecting the indices 'ind' (array of length 'nind' in host memory) along this axis:
+/// with 't' interpreted as row-major array of dimensions ld x n x td and 'r' as ld x nind x td, r[j, k, c] = t[j, ind[k], c]
+/// (e.g., for slicing the axis of dimension n of a tensor). The indices can be duplicate and need not be sorted, but must satisfy 0 <= ind[k] < n;
+/// 'ind' may be modified or freed after the function returns. 'r' must not overlap with 't'.
+int mojo_gpu_slice(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long ld, ct_long n, ct_long td, ct_long nind, const ct_long* ind, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue slicing an axis of the tensor 't' as for 'mojo_gpu_slice', and multiply the entries along this axis by the vector 's' of length 'nind':
+/// r[j, k, c] = s[k] t[j, ind[k], c]. 'dtype' is the numeric data type of 't' and 'r',
+/// and 'sdtype' that of 's', which must be either 'dtype' or the corresponding real type.
+int mojo_gpu_slice_scale(mojo_gpu_context* ctx, const enum numeric_type dtype, const enum numeric_type sdtype, ct_long ld, ct_long n, ct_long td, ct_long nind,
+	const ct_long* ind, const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue inserting the tensor 't' of degree 'ndim' with dimensions 'tdim' as sub-block into the tensor 'r' of the same degree with dimensions 'rdim',
+/// starting at the multi-index 'offset': r[offset[0] + i_0, ...] = t[i_0, ...], with all other entries of 'r' left unchanged ('tdim', 'rdim' and 'offset' are
+/// arrays of length 'ndim' in host memory, and offset[i] + tdim[i] <= rdim[i] is required). Used, e.g., for composing block-diagonal tensors.
+/// 'r' must not overlap with 't'. After fusing each axis along which 't' and 'r' have the same dimension with the preceding axis,
+/// the effective degree must not exceed 8.
+int mojo_gpu_insert_block(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* tdim, const ct_long* rdim, const ct_long* offset,
+	const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue extracting the sub-block with dimensions 'bdim' of the tensor 't' of degree 'ndim' with dimensions 'tdim', by selecting the indices
+/// idx[k][0], ..., idx[k][bdim[k] - 1] along each axis k: b[i_0, ..., i_{ndim-1}] = t[idx[0][i_0], ..., idx[ndim-1][i_{ndim-1}]] (the degree of 'b' is the same as of 't').
+/// 'tdim' and 'bdim' are arrays of length 'ndim' in host memory, and 'idx' is an array of 'ndim' pointers to index arrays in host memory, which may be modified
+/// or freed after the function returns. The indices can be duplicate and need not be sorted, but must satisfy 0 <= idx[k][i] < tdim[k].
+/// At most 8 dimensions of 'b' may be larger than 1. 'b' must not overlap with 't'.
+int mojo_gpu_block(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* tdim, const ct_long* bdim, const ct_long* const* idx,
+	const mojo_gpu_tensor* t, mojo_gpu_tensor* b);
+
+/// \brief Enqueue padding the tensor 't' of degree 'ndim' with dimensions 'dim' with zeros according to the leading and trailing padding widths
+/// 'pad_before' and 'pad_after' ('dim', 'pad_before' and 'pad_after' are arrays of length 'ndim' in host memory):
+/// the output tensor 'r' has dimensions pad_before[i] + dim[i] + pad_after[i], and r[pad_before[0] + i_0, ...] = t[i_0, ...], with all other entries set to zero.
+/// 'r' does not need to be initialized, and must not overlap with 't'. After fusing each axis without padding with the preceding axis,
+/// the effective degree must not exceed 8.
+int mojo_gpu_pad_zeros(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* dim, const ct_long* pad_before, const ct_long* pad_after,
+	const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the elementwise type cast of the vector 'src' of length n and numeric data type 'src_dtype' to the vector 'dst' of numeric data type 'dst_dtype'
+/// (with the semantics of C assignments: the imaginary part is discarded when casting from complex to real,
+/// and set to zero when casting from real to complex). 'dst' must not overlap with 'src'.
+int mojo_gpu_cast_dtype(mojo_gpu_context* ctx, const enum numeric_type dst_dtype, const enum numeric_type src_dtype, ct_long n, const mojo_gpu_tensor* src, mojo_gpu_tensor* dst);
+
+/// \brief Enqueue broadcasting the tensor 't' of n entries to 'r', which consists of m copies of 't': r[j, i] = t[i], with 'r' interpreted as row-major
+/// m x n array (for broadcasting along additional leading axes, m is the product of their dimensions). 'r' must not overlap with 't'.
+int mojo_gpu_broadcast(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long m, ct_long n, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the pointwise multiplication r[i, j, l] = s[i, j, l] t[j] of the tensor 's', interpreted as row-major m x n x k array, by the vector 't'
+/// of length n broadcast along the leading and trailing axes (with m = 1 for a tensor 't' matching the leading axes of 's',
+/// and k = 1 for the trailing axes). 'sdtype' is the numeric data type of 's' and 'r', and 'tdtype' that of 't',
+/// which must be either 'sdtype' or the corresponding real type. 'r' must not overlap with 's' or 't'.
+int mojo_gpu_multiply_pointwise(mojo_gpu_context* ctx, const enum numeric_type sdtype, const enum numeric_type tdtype, ct_long m, ct_long n, ct_long k,
+	const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue copying a 'rows' x 'cols' block of entries between matrices with arbitrary row strides (similar to 'cudaMemcpy2D'):
+/// dst[dst_offset + i * dst_stride + j] = src[src_offset + i * src_stride + j] for 0 <= i < rows and 0 <= j < cols,
+/// with offsets and strides in units of entries of numeric data type 'dtype' (e.g., for concatenating tensors along an axis).
+/// The source and destination regions must not overlap.
+int mojo_gpu_copy_2d(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long rows, ct_long cols,
+	const mojo_gpu_tensor* src, ct_long src_offset, ct_long src_stride, mojo_gpu_tensor* dst, ct_long dst_offset, ct_long dst_stride);
+
+/// \brief Enqueue the Kronecker product r = s (x) t of two tensors of the same degree 'ndim' (at most 8):
+/// 'r' has dimensions r.dim[k] = sdim[k] * tdim[k], and r[..., i_k * tdim[k] + j_k, ...] = s[..., i_k, ...] * t[..., j_k, ...].
+/// 'sdim' and 'tdim' are arrays of length 'ndim' in host memory (may be NULL for ndim = 0);
+/// 'r' must provide space for (product of all sdim[k] * tdim[k]) entries.
+int mojo_gpu_kronecker(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* sdim, const ct_long* tdim,
+	const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the matrix multiplication C <- alpha op(A) op(B) + beta C, with op(A): m x k, op(B): k x n, C: m x n
+/// (tensors interpreted as row-major matrices), where op(A) = A^T if 'trans_a' is non-zero (A stored as k x m matrix)
+/// and op(A) = A otherwise, and likewise for B (stored as n x k matrix if 'trans_b' is non-zero), as for BLAS ?gemm.
+/// As in BLAS, the previous entries of C are not accessed for beta = 0.
+///
+/// For beta != 0, a temporary GPU buffer of the size of C is used. For real data types, a transposed A is transposed
+/// explicitly into a temporary GPU buffer, whereas a transposed B does not require additional memory.
+/// Single precision variants use TF32 tensor cores for larger matrices, i.e., reduced precision (relative error around 1e-3).
+/// Complex matrix products are mapped to a single real matrix product of size m x 2k x 2n
+/// (using temporary GPU memory, which also absorbs the transpositions), i.e., the same number of floating-point operations as four real products.
+int mojo_gpu_gemm(mojo_gpu_context* ctx, const enum numeric_type dtype, const int trans_a, const int trans_b, ct_long m, ct_long n, ct_long k,
+	const void* alpha, const mojo_gpu_tensor* a, const mojo_gpu_tensor* b, const void* beta, mojo_gpu_tensor* c);

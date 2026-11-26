@@ -1,7 +1,7 @@
 /// \file chain_ops.c
 /// \brief Higher-level tensor network operations on a chain topology.
 
-#include <memory.h>
+#include <string.h>
 #include <assert.h>
 #include "chain_ops.h"
 #include "aligned_memory.h"

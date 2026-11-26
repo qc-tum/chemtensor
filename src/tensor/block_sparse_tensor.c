@@ -2,7 +2,7 @@
 /// \brief Block-sparse tensor structure.
 
 #include <math.h>
-#include <memory.h>
+#include <string.h>
 #include <complex.h>
 #include "block_sparse_tensor.h"
 #include "cblas_ct.h"

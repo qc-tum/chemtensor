@@ -2,7 +2,7 @@
 /// \brief Matrix product state (MPS) data structure.
 
 #include <stdlib.h>
-#include <memory.h>
+#include <string.h>
 #include <math.h>
 #include <complex.h>
 #include <stdio.h>

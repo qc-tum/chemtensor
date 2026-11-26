@@ -5,7 +5,7 @@
 
 #include <stdlib.h>
 #include <stdint.h>
-#include <memory.h>
+#include <string.h>
 
 
 /// \brief Memory alignment used in dynamic memory allocation, must be a power of 2.

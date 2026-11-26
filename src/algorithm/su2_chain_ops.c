@@ -1,7 +1,7 @@
 /// \file su2_chain_ops.c
 /// \brief Higher-level tensor network operations on a chain topology for SU(2) symmetric tensors.
 
-#include <memory.h>
+#include <string.h>
 #include <assert.h>
 #include "su2_chain_ops.h"
 #include "aligned_memory.h"

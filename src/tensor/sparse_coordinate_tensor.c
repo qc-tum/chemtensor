@@ -2,7 +2,7 @@
 /// \brief Sparse coordinate tensor structure.
 
 #include <stdlib.h>
-#include <memory.h>
+#include <string.h>
 #include <assert.h>
 #include "sparse_coordinate_tensor.h"
 #include "aligned_memory.h"

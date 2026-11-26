@@ -1,7 +1,7 @@
 /// \file bug.c
 /// \brief Basis-Update and Galerkin (BUG) integration for tree tensor networks.
 
-#include <memory.h>
+#include <string.h>
 #include "bug.h"
 #include "tree_ops.h"
 #include "runge_kutta.h"

@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include <memory.h>
+#include <string.h>
 #include "util.h"
 
 

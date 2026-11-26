@@ -19,6 +19,7 @@ char* test_tensor_index_to_offset();
 char* test_dense_tensor_trace();
 char* test_dense_tensor_cyclic_partial_trace();
 char* test_dense_tensor_transpose();
+char* test_dense_tensor_conjugate_transpose();
 char* test_dense_tensor_slice();
 char* test_dense_tensor_slice_scale();
 char* test_dense_tensor_pad_zeros();
@@ -184,6 +185,7 @@ int main()
 		TEST_FUNCTION_ENTRY(test_dense_tensor_trace),
 		TEST_FUNCTION_ENTRY(test_dense_tensor_cyclic_partial_trace),
 		TEST_FUNCTION_ENTRY(test_dense_tensor_transpose),
+		TEST_FUNCTION_ENTRY(test_dense_tensor_conjugate_transpose),
 		TEST_FUNCTION_ENTRY(test_dense_tensor_slice),
 		TEST_FUNCTION_ENTRY(test_dense_tensor_slice_scale),
 		TEST_FUNCTION_ENTRY(test_dense_tensor_pad_zeros),

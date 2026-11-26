@@ -3,10 +3,15 @@
 
 #include <stdbool.h>
 #include <math.h>
-#include <memory.h>
+#include <string.h>
 #include <complex.h>
 #include "dense_tensor.h"
+#ifndef CT_ENABLE_GPU
 #include "cblas_ct.h"
+#else
+#include "gpu_linalg.h"
+#endif
+// LAPACK is also used for GPU tensors (factorizations computed on the host)
 #include "lapack_ct.h"
 #include "aligned_memory.h"
 #include "logging.h"
@@ -16,9 +21,12 @@
 ///
 /// \brief Allocate memory for a dense tensor, without initializing the data entries.
 ///
-void allocate_dense_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
+void allocate_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
 {
 	t->dtype = dtype;
+	#ifdef CT_ENABLE_GPU
+	t->ctx = ctx;
+	#endif
 
 	assert(ndim >= 0);
 	t->ndim = ndim;
@@ -37,7 +45,11 @@ void allocate_dense_tensor(const enum numeric_type dtype, const int ndim, const 
 	const ct_long nelem = dense_tensor_num_elements(t);
 	// dimensions must be strictly positive
 	assert(nelem > 0);
+	#ifndef CT_ENABLE_GPU
 	t->data = ct_malloc(nelem * sizeof_numeric_type(dtype));
+	#else
+	t->data = mojo_gpu_tensor_malloc(ctx, nelem * sizeof_numeric_type(dtype));
+	#endif
 	assert(t->data != NULL);
 }
 
@@ -46,9 +58,12 @@ void allocate_dense_tensor(const enum numeric_type dtype, const int ndim, const 
 ///
 /// \brief Allocate memory for a dense tensor, and initialize the data entries with zeros.
 ///
-void allocate_zero_dense_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
+void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
 {
 	t->dtype = dtype;
+	#ifdef CT_ENABLE_GPU
+	t->ctx = ctx;
+	#endif
 
 	assert(ndim >= 0);
 	t->ndim = ndim;
@@ -67,7 +82,11 @@ void allocate_zero_dense_tensor(const enum numeric_type dtype, const int ndim, c
 	const ct_long nelem = dense_tensor_num_elements(t);
 	// dimensions must be strictly positive
 	assert(nelem > 0);
+	#ifndef CT_ENABLE_GPU
 	t->data = ct_calloc(nelem, sizeof_numeric_type(dtype));
+	#else
+	t->data = mojo_gpu_tensor_calloc(ctx, nelem * sizeof_numeric_type(dtype));
+	#endif
 	assert(t->data != NULL);
 }
 
@@ -76,9 +95,12 @@ void allocate_zero_dense_tensor(const enum numeric_type dtype, const int ndim, c
 ///
 /// \brief Allocate memory for a dense tensor, except the actual data entries.
 ///
-void allocate_empty_dense_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
+void allocate_empty_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
 {
 	t->dtype = dtype;
+	#ifdef CT_ENABLE_GPU
+	t->ctx = ctx;
+	#endif
 
 	assert(ndim >= 0);
 	t->ndim = ndim;
@@ -107,7 +129,11 @@ void allocate_empty_dense_tensor(const enum numeric_type dtype, const int ndim, 
 ///
 void delete_dense_tensor(struct dense_tensor* t)
 {
+	#ifndef CT_ENABLE_GPU
 	ct_free(t->data);
+	#else
+	mojo_gpu_tensor_free(t->ctx, t->data, dense_tensor_num_elements(t) * sizeof_numeric_type(t->dtype));
+	#endif
 	t->data = NULL;
 
 	if (t->ndim > 0)
@@ -138,11 +164,15 @@ void delete_empty_dense_tensor(struct dense_tensor* t)
 ///
 void copy_dense_tensor(const struct dense_tensor* restrict src, struct dense_tensor* restrict dst)
 {
-	allocate_dense_tensor(src->dtype, src->ndim, src->dim, dst);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(src->ctx) src->dtype, src->ndim, src->dim, dst);
 
 	const ct_long nelem = dense_tensor_num_elements(src);
 
+	#ifndef CT_ENABLE_GPU
 	memcpy(dst->data, src->data, nelem * sizeof_numeric_type(src->dtype));
+	#else
+	mojo_gpu_tensor_memcpy(dst->ctx, dst->data, src->data, nelem * sizeof_numeric_type(src->dtype));
+	#endif
 }
 
 
@@ -155,6 +185,8 @@ ct_long dense_tensor_num_nonzero_elements(const struct dense_tensor* t)
 	const ct_long nelem = dense_tensor_num_elements(t);
 
 	ct_long nnz = 0;
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (t->dtype)
 	{
@@ -205,6 +237,15 @@ ct_long dense_tensor_num_nonzero_elements(const struct dense_tensor* t)
 		}
 	}
 
+	#else
+
+	const int ret = mojo_gpu_count_nonzero(t->ctx, t->dtype, nelem, t->data, &nnz);
+	if (ret < 0) {
+		logerror("GPU function for counting the number of non-zero entries of a dense tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
+
 	return nnz;
 }
 
@@ -213,9 +254,12 @@ ct_long dense_tensor_num_nonzero_elements(const struct dense_tensor* t)
 ///
 /// \brief Compute the 'trace' of a tensor (generalization of the matrix trace); all dimensions of the tensor must agree.
 ///
-void dense_tensor_trace(const struct dense_tensor* t, void* ret)
+void dense_tensor_trace(const struct dense_tensor* t, void* trace)
 {
 	assert(t->ndim >= 1);
+
+	#ifndef CT_ENABLE_GPU
+
 	const ct_long n = t->dim[0];
 
 	// geometric sum: stride = 1 + n + n*n + ...
@@ -238,7 +282,7 @@ void dense_tensor_trace(const struct dense_tensor* t, void* ret)
 			{
 				tr += data[j * stride];
 			}
-			*((float*)ret) = tr;
+			*((float*)trace) = tr;
 			break;
 		}
 		case CT_DOUBLE_REAL:
@@ -249,7 +293,7 @@ void dense_tensor_trace(const struct dense_tensor* t, void* ret)
 			{
 				tr += data[j * stride];
 			}
-			*((double*)ret) = tr;
+			*((double*)trace) = tr;
 			break;
 		}
 		case CT_SINGLE_COMPLEX:
@@ -260,7 +304,7 @@ void dense_tensor_trace(const struct dense_tensor* t, void* ret)
 			{
 				tr += data[j * stride];
 			}
-			*((scomplex*)ret) = tr;
+			*((scomplex*)trace) = tr;
 			break;
 		}
 		case CT_DOUBLE_COMPLEX:
@@ -271,7 +315,7 @@ void dense_tensor_trace(const struct dense_tensor* t, void* ret)
 			{
 				tr += data[j * stride];
 			}
-			*((dcomplex*)ret) = tr;
+			*((dcomplex*)trace) = tr;
 			break;
 		}
 		default:
@@ -280,6 +324,15 @@ void dense_tensor_trace(const struct dense_tensor* t, void* ret)
 			assert(false);
 		}
 	}
+
+	#else
+
+	const int ret = mojo_gpu_trace(t->ctx, t->dtype, t->ndim, t->dim, t->data, trace);
+	if (ret < 0) {
+		logerror("GPU function for computing the tensor trace failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -295,10 +348,24 @@ void dense_tensor_cyclic_partial_trace(const struct dense_tensor* t, const int n
 		assert(t->dim[i] == t->dim[t->ndim - ndim_trace + i]);
 	}
 
+	#ifndef CT_ENABLE_GPU
+
 	// construct new tensor 'r'
 	allocate_zero_dense_tensor(t->dtype, t->ndim - 2 * ndim_trace, t->dim + ndim_trace, r);
 
 	dense_tensor_cyclic_partial_trace_update(t, ndim_trace, r);
+
+	#else
+
+	// construct new tensor 'r'; initialization not required since the GPU function overwrites all entries
+	allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim - 2 * ndim_trace, t->dim + ndim_trace, r);
+
+	const int ret = mojo_gpu_cyclic_partial_trace(t->ctx, t->dtype, integer_product(t->dim, ndim_trace), dense_tensor_num_elements(r), t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for computing the cyclic partial trace failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -323,6 +390,8 @@ void dense_tensor_cyclic_partial_trace_update(const struct dense_tensor* t, cons
 
 	const ct_long stride = integer_product(t->dim, ndim_trace);
 	const ct_long nr = dense_tensor_num_elements(r);
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (t->dtype)
 	{
@@ -384,6 +453,17 @@ void dense_tensor_cyclic_partial_trace_update(const struct dense_tensor* t, cons
 			assert(false);
 		}
 	}
+
+	#else
+
+	assert(t->ctx == r->ctx);
+
+	const int ret = mojo_gpu_cyclic_partial_trace_update(t->ctx, t->dtype, stride, nr, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for computing the cyclic partial trace failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -396,6 +476,8 @@ void dense_tensor_cyclic_partial_trace_update(const struct dense_tensor* t, cons
 double dense_tensor_norm2(const struct dense_tensor* t)
 {
 	const ct_long nelem = dense_tensor_num_elements(t);
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (t->dtype)
 	{
@@ -422,6 +504,18 @@ double dense_tensor_norm2(const struct dense_tensor* t)
 			return 0;
 		}
 	}
+
+	#else
+
+	// the GPU function also stores the result as double for single-precision tensor entries
+	double nrm = 0;
+	const int ret = mojo_gpu_nrm2(t->ctx, t->dtype, nelem, t->data, &nrm);
+	if (ret < 0) {
+		logerror("GPU function for computing the tensor norm failed, return value: %i\n", ret);
+	}
+	return nrm;
+
+	#endif
 }
 
 
@@ -431,6 +525,8 @@ double dense_tensor_norm2(const struct dense_tensor* t)
 ///
 void scale_dense_tensor(const void* alpha, struct dense_tensor* t)
 {
+	#ifndef CT_ENABLE_GPU
+
 	switch (t->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -459,6 +555,15 @@ void scale_dense_tensor(const void* alpha, struct dense_tensor* t)
 			assert(false);
 		}
 	}
+
+	#else
+
+	const int ret = mojo_gpu_scal(t->ctx, t->dtype, dense_tensor_num_elements(t), alpha, t->data);
+	if (ret < 0) {
+		logerror("GPU function for scaling a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -468,6 +573,8 @@ void scale_dense_tensor(const void* alpha, struct dense_tensor* t)
 ///
 void rscale_dense_tensor(const void* alpha, struct dense_tensor* t)
 {
+	#ifndef CT_ENABLE_GPU
+
 	switch (t->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -496,6 +603,15 @@ void rscale_dense_tensor(const void* alpha, struct dense_tensor* t)
 			assert(false);
 		}
 	}
+
+	#else
+
+	const int ret = mojo_gpu_rscal(t->ctx, t->dtype, dense_tensor_num_elements(t), alpha, t->data);
+	if (ret < 0) {
+		logerror("GPU function for scaling a tensor by a real number failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -524,6 +640,8 @@ void reshape_dense_tensor(const int ndim, const ct_long* dim, struct dense_tenso
 ///
 void conjugate_dense_tensor(struct dense_tensor* t)
 {
+	#ifndef CT_ENABLE_GPU
+
 	switch (t->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -558,6 +676,16 @@ void conjugate_dense_tensor(struct dense_tensor* t)
 			assert(false);
 		}
 	}
+
+	#else
+
+	// no effect for real-valued entries (handled by the GPU function)
+	const int ret = mojo_gpu_conj(t->ctx, t->dtype, dense_tensor_num_elements(t), t->data);
+	if (ret < 0) {
+		logerror("GPU function for complex conjugation of a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -590,6 +718,9 @@ void dense_tensor_flatten_axes(struct dense_tensor* t, const int i_ax)
 void dense_tensor_set_identity(struct dense_tensor* t)
 {
 	assert(t->ndim >= 1);
+
+	#ifndef CT_ENABLE_GPU
+
 	const ct_long n = t->dim[0];
 
 	// geometric sum: stride = 1 + n + n*n + ...
@@ -651,6 +782,16 @@ void dense_tensor_set_identity(struct dense_tensor* t)
 			assert(false);
 		}
 	}
+
+	#else
+
+	// the GPU function verifies that all dimensions of the tensor agree
+	const int ret = mojo_gpu_set_identity(t->ctx, t->dtype, t->ndim, t->dim, t->data);
+	if (ret < 0) {
+		logerror("GPU function for setting a tensor to the identity failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -662,11 +803,19 @@ void dense_tensor_fill_random_normal(const void* alpha, const void* shift, struc
 {
 	const ct_long nelem = dense_tensor_num_elements(t);
 
+	#ifndef CT_ENABLE_GPU
+	void* host_data = t->data;
+	#else
+	// fill a temporary buffer on the host and upload it afterwards,
+	// such that the same random numbers are generated as in the CPU version
+	void* host_data = ct_malloc(nelem * sizeof_numeric_type(t->dtype));
+	#endif
+
 	switch (t->dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
-			float* data = t->data;
+			float* data = host_data;
 			const float a = *((float*)alpha);
 			const float s = *((float*)shift);
 			for (ct_long j = 0; j < nelem; j++) {
@@ -676,7 +825,7 @@ void dense_tensor_fill_random_normal(const void* alpha, const void* shift, struc
 		}
 		case CT_DOUBLE_REAL:
 		{
-			double* data = t->data;
+			double* data = host_data;
 			const double a = *((double*)alpha);
 			const double s = *((double*)shift);
 			for (ct_long j = 0; j < nelem; j++) {
@@ -686,7 +835,7 @@ void dense_tensor_fill_random_normal(const void* alpha, const void* shift, struc
 		}
 		case CT_SINGLE_COMPLEX:
 		{
-			scomplex* data = t->data;
+			scomplex* data = host_data;
 			const scomplex a = *((scomplex*)alpha);
 			const scomplex s = *((scomplex*)shift);
 			for (ct_long j = 0; j < nelem; j++) {
@@ -696,7 +845,7 @@ void dense_tensor_fill_random_normal(const void* alpha, const void* shift, struc
 		}
 		case CT_DOUBLE_COMPLEX:
 		{
-			dcomplex* data = t->data;
+			dcomplex* data = host_data;
 			const dcomplex a = *((dcomplex*)alpha);
 			const dcomplex s = *((dcomplex*)shift);
 			for (ct_long j = 0; j < nelem; j++) {
@@ -710,6 +859,15 @@ void dense_tensor_fill_random_normal(const void* alpha, const void* shift, struc
 			assert(false);
 		}
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// upload waits for completion, such that the host buffer can be freed afterwards
+	const int ret = mojo_gpu_tensor_upload(t->ctx, t->data, nelem * sizeof_numeric_type(t->dtype), host_data);
+	if (ret < 0) {
+		logerror("uploading random tensor entries to the GPU failed, return value: %i\n", ret);
+	}
+	ct_free(host_data);
+	#endif
 }
 
 
@@ -834,16 +992,14 @@ static void fuse_permutation_axes(const struct dimension_permutation* restrict d
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Generalized transpose of a tensor 't' such that
-/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't'.
+/// \brief Allocate memory for the generalized transpose 'r' of the tensor 't' according to 'perm',
+/// i.e., the i-th dimension of 'r' is the perm[i]-th dimension of 't' (without initializing the entries).
 ///
-/// Memory will be allocated for 'r'.
-///
-void dense_tensor_transpose(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
+static void allocate_transposed_dense_tensor(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
 {
 	if (t->ndim == 0)
 	{
-		allocate_dense_tensor(t->dtype, 0, NULL, r);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, 0, NULL, r);
 	}
 	else
 	{
@@ -856,11 +1012,9 @@ void dense_tensor_transpose(const int* restrict perm, const struct dense_tensor*
 			rdim[i] = t->dim[perm[i]];
 		}
 		// create new tensor 'r'
-		allocate_dense_tensor(t->dtype, t->ndim, rdim, r);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim, rdim, r);
 		ct_free(rdim);
 	}
-
-	dense_tensor_transpose_fill(perm, t, r);
 }
 
 
@@ -868,19 +1022,39 @@ void dense_tensor_transpose(const int* restrict perm, const struct dense_tensor*
 ///
 /// \brief Generalized transpose of a tensor 't' such that
 /// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't'.
+///
+/// Memory will be allocated for 'r'.
+///
+void dense_tensor_transpose(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
+{
+	allocate_transposed_dense_tensor(perm, t, r);
+	dense_tensor_transpose_fill(perm, t, r);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Generalized transpose of a tensor 't' such that
+/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't',
+/// with optional complex conjugation of the entries in the same pass.
 /// 'r' must have been allocated beforehand.
 ///
-void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
+static void dense_tensor_transpose_optional_conjugate_fill(const int* restrict perm, const struct dense_tensor* restrict t, const bool conjugate, struct dense_tensor* restrict r)
 {
 	// TODO: consider using an optimized library such as https://github.com/springer13/hptt
 
 	assert(r->dtype == t->dtype);
 	assert(r->ndim  == t->ndim);
 
+	#ifndef CT_ENABLE_GPU
+
 	if (t->ndim == 0)
 	{
 		// copy single scalar entry
 		memcpy(r->data, t->data, sizeof_numeric_type(t->dtype));
+		if (conjugate) {
+			conjugate_dense_tensor(r);
+		}
 		return;
 	}
 
@@ -901,6 +1075,9 @@ void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_te
 		// special case: all dimensions are 1
 		// copy single scalar entry
 		memcpy(r->data, t->data, sizeof_numeric_type(t->dtype));
+		if (conjugate) {
+			conjugate_dense_tensor(r);
+		}
 		return;
 	}
 	struct dimension_permutation dp_eff;
@@ -968,9 +1145,19 @@ void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_te
 			{
 				const scomplex* tdata = (const scomplex*)t->data + ot;
 				scomplex*       rdata =       (scomplex*)r->data + or;
-				for (ct_long j = 0; j < n; j++)
+				if (conjugate)
 				{
-					rdata[j*stride] = tdata[j];
+					for (ct_long j = 0; j < n; j++)
+					{
+						rdata[j*stride] = conjf(tdata[j]);
+					}
+				}
+				else
+				{
+					for (ct_long j = 0; j < n; j++)
+					{
+						rdata[j*stride] = tdata[j];
+					}
 				}
 				break;
 			}
@@ -978,9 +1165,19 @@ void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_te
 			{
 				const dcomplex* tdata = (const dcomplex*)t->data + ot;
 				dcomplex*       rdata =       (dcomplex*)r->data + or;
-				for (ct_long j = 0; j < n; j++)
+				if (conjugate)
 				{
-					rdata[j*stride] = tdata[j];
+					for (ct_long j = 0; j < n; j++)
+					{
+						rdata[j*stride] = conj(tdata[j]);
+					}
+				}
+				else
+				{
+					for (ct_long j = 0; j < n; j++)
+					{
+						rdata[j*stride] = tdata[j];
+					}
 				}
 				break;
 			}
@@ -1001,6 +1198,50 @@ void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_te
 	ct_free(dp_eff.dim);
 	ct_free(index_r);
 	ct_free(index_t);
+
+	#else
+
+	assert(t->ctx == r->ctx);
+
+	// check dimensions of new tensor 'r' (the GPU function also verifies that 'perm' is a valid permutation)
+	assert(is_permutation(perm, t->ndim));
+	for (int i = 0; i < t->ndim; i++) {
+		assert(r->dim[i] == t->dim[perm[i]]);
+	}
+
+	const int ret = conjugate ?
+		mojo_gpu_conjugate_transpose(t->ctx, t->dtype, t->ndim, perm, t->dim, t->data, r->data) :
+		mojo_gpu_transpose(t->ctx, t->dtype, t->ndim, perm, t->dim, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for transposing a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Generalized transpose of a tensor 't' such that
+/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't'.
+/// 'r' must have been allocated beforehand.
+///
+void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
+{
+	dense_tensor_transpose_optional_conjugate_fill(perm, t, false, r);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Generalized conjugate transpose of a tensor 't' such that
+/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't',
+/// with transposition and complex conjugation performed in a single pass.
+/// 'r' must have been allocated beforehand.
+///
+void dense_tensor_conjugate_transpose_fill(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
+{
+	dense_tensor_transpose_optional_conjugate_fill(perm, t, true, r);
 }
 
 
@@ -1013,8 +1254,8 @@ void dense_tensor_transpose_fill(const int* restrict perm, const struct dense_te
 ///
 void dense_tensor_conjugate_transpose(const int* restrict perm, const struct dense_tensor* restrict t, struct dense_tensor* restrict r)
 {
-	dense_tensor_transpose(perm, t, r);
-	conjugate_dense_tensor(r);
+	allocate_transposed_dense_tensor(perm, t, r);
+	dense_tensor_conjugate_transpose_fill(perm, t, r);
 }
 
 
@@ -1034,7 +1275,7 @@ void dense_tensor_slice(const struct dense_tensor* restrict t, const int i_ax, c
 	ct_long* rdim = ct_malloc(t->ndim * sizeof(ct_long));
 	memcpy(rdim, t->dim, t->ndim * sizeof(ct_long));
 	rdim[i_ax] = nind;
-	allocate_dense_tensor(t->dtype, t->ndim, rdim, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim, rdim, r);
 	ct_free(rdim);
 
 	dense_tensor_slice_fill(t, i_ax, ind, nind, r);
@@ -1059,6 +1300,8 @@ void dense_tensor_slice_fill(const struct dense_tensor* restrict t, const int i_
 	// trailing dimension of 't' and 'r'
 	const ct_long td = integer_product(&t->dim[i_ax + 1], t->ndim - (i_ax + 1));
 
+	#ifndef CT_ENABLE_GPU
+
 	const ct_long stride = td * sizeof_numeric_type(t->dtype);
 	for (ct_long j = 0; j < ld; j++)
 	{
@@ -1069,6 +1312,18 @@ void dense_tensor_slice_fill(const struct dense_tensor* restrict t, const int i_
 			memcpy((int8_t*)r->data + (j * nind + k) * stride, (int8_t*)t->data + (j * t->dim[i_ax] + ind[k]) * stride, stride);
 		}
 	}
+
+	#else
+
+	assert(t->ctx == r->ctx);
+
+	// the GPU function also verifies that the indices are within range
+	const int ret = mojo_gpu_slice(t->ctx, t->dtype, ld, t->dim[i_ax], td, nind, ind, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for slicing a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1089,7 +1344,7 @@ void dense_tensor_slice_scale(const struct dense_tensor* restrict t, const int i
 	ct_long* rdim = ct_malloc(t->ndim * sizeof(ct_long));
 	memcpy(rdim, t->dim, t->ndim * sizeof(ct_long));
 	rdim[i_ax] = s->dim[0];
-	allocate_dense_tensor(t->dtype, t->ndim, rdim, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim, rdim, r);
 	ct_free(rdim);
 
 	dense_tensor_slice_scale_fill(t, i_ax, ind, s, r);
@@ -1118,6 +1373,8 @@ void dense_tensor_slice_scale_fill(const struct dense_tensor* restrict t, const 
 	const ct_long ld = integer_product(t->dim, i_ax);
 	// trailing dimension of 't' and 'r'
 	const ct_long td = integer_product(&t->dim[i_ax + 1], t->ndim - (i_ax + 1));
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (t->dtype)
 	{
@@ -1249,6 +1506,19 @@ void dense_tensor_slice_scale_fill(const struct dense_tensor* restrict t, const 
 			assert(false);
 		}
 	}
+
+	#else
+
+	assert(t->ctx == s->ctx);
+	assert(t->ctx == r->ctx);
+
+	// the GPU function also verifies that the indices are within range
+	const int ret = mojo_gpu_slice_scale(t->ctx, t->dtype, s->dtype, ld, t->dim[i_ax], td, nind, ind, s->data, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for slicing and scaling a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1278,6 +1548,8 @@ void dense_tensor_pad_zeros(const struct dense_tensor* restrict t, const ct_long
 		rdim[i] = pad_before[i] + t->dim[i] + pad_after[i];
 	}
 
+	#ifndef CT_ENABLE_GPU
+
 	allocate_zero_dense_tensor(t->dtype, t->ndim, rdim, r);
 
 	ct_free(rdim);
@@ -1303,6 +1575,20 @@ void dense_tensor_pad_zeros(const struct dense_tensor* restrict t, const ct_long
 
 	ct_free(index_r);
 	ct_free(index_t);
+
+	#else
+
+	// the GPU function sets the padding entries to zero
+	allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim, rdim, r);
+
+	ct_free(rdim);
+
+	const int ret = mojo_gpu_pad_zeros(t->ctx, t->dtype, t->ndim, t->dim, pad_before, pad_after, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for padding a tensor with zeros failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1312,9 +1598,20 @@ void dense_tensor_pad_zeros(const struct dense_tensor* restrict t, const ct_long
 ///
 void dense_tensor_cast_dtype(const struct dense_tensor* restrict t, const enum numeric_type target_dtype, struct dense_tensor* restrict r)
 {
-	allocate_dense_tensor(target_dtype, t->ndim, t->dim, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) target_dtype, t->ndim, t->dim, r);
+
+	#ifndef CT_ENABLE_GPU
 
 	memcast_dtype(r->data, r->dtype, t->data, t->dtype, dense_tensor_num_elements(t));
+
+	#else
+
+	const int ret = mojo_gpu_cast_dtype(t->ctx, r->dtype, t->dtype, dense_tensor_num_elements(t), t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for type-casting a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1333,7 +1630,7 @@ void dense_tensor_broadcast(const struct dense_tensor* restrict t, const int ndi
 		memcpy(dim_r, dim_add, ndim_add * sizeof(ct_long));
 		memcpy(dim_r + ndim_add, t->dim, t->ndim * sizeof(ct_long));
 
-		allocate_dense_tensor(t->dtype, ndim_r, dim_r, r);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, ndim_r, dim_r, r);
 
 		ct_free(dim_r);
 	}
@@ -1364,6 +1661,8 @@ void dense_tensor_broadcast_fill(const struct dense_tensor* restrict t, struct d
 	const ct_long nt  = dense_tensor_num_elements(t);
 	const ct_long ldr = integer_product(r->dim, ndim_diff);
 
+	#ifndef CT_ENABLE_GPU
+
 	const size_t dtype_size = sizeof_numeric_type(t->dtype);
 
 	for (ct_long j = 0; j < ldr; j++)
@@ -1371,6 +1670,17 @@ void dense_tensor_broadcast_fill(const struct dense_tensor* restrict t, struct d
 		// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
 		memcpy((int8_t*)r->data + (j*nt) * dtype_size, t->data, nt * dtype_size);
 	}
+
+	#else
+
+	assert(t->ctx == r->ctx);
+
+	const int ret = mojo_gpu_broadcast(t->ctx, t->dtype, ldr, nt, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for broadcasting a tensor failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1388,6 +1698,8 @@ void dense_tensor_scalar_multiply_add(const void* alpha, const struct dense_tens
 
 	assert(s->ndim == t->ndim);
 	assert(nelem == dense_tensor_num_elements(t));
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (t->dtype)
 	{
@@ -1417,6 +1729,17 @@ void dense_tensor_scalar_multiply_add(const void* alpha, const struct dense_tens
 			assert(false);
 		}
 	}
+
+	#else
+
+	assert(s->ctx == t->ctx);
+
+	const int ret = mojo_gpu_axpy(t->ctx, t->dtype, nelem, alpha, s->data, t->data);
+	if (ret < 0) {
+		logerror("GPU function for scalar multiplication and addition of tensors failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1431,7 +1754,7 @@ void dense_tensor_scalar_multiply_add(const void* alpha, const struct dense_tens
 void dense_tensor_multiply_pointwise(const struct dense_tensor* restrict s, const struct dense_tensor* restrict t, const enum tensor_axis_range axrange, struct dense_tensor* restrict r)
 {
 	// allocate 'r' with same type and dimension as 's'
-	allocate_dense_tensor(s->dtype, s->ndim, s->dim, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim, s->dim, r);
 
 	dense_tensor_multiply_pointwise_fill(s, t, axrange, r);
 }
@@ -1456,6 +1779,8 @@ void dense_tensor_multiply_pointwise_fill(const struct dense_tensor* restrict s,
 
 	const int ndim_diff = s->ndim - t->ndim;
 	assert(ndim_diff >= 0);
+
+	#ifndef CT_ENABLE_GPU
 
 	if (axrange == TENSOR_AXIS_RANGE_LEADING)
 	{
@@ -1669,6 +1994,42 @@ void dense_tensor_multiply_pointwise_fill(const struct dense_tensor* restrict s,
 			}
 		}
 	}
+
+	#else
+
+	assert(s->ctx == t->ctx);
+	assert(s->ctx == r->ctx);
+
+	const ct_long nt = dense_tensor_num_elements(t);
+
+	// interpret 's' as m x nt x k array, with 't' broadcast along the leading and trailing axes
+	ct_long m, k;
+	if (axrange == TENSOR_AXIS_RANGE_LEADING)
+	{
+		// check dimension compatibility
+		for (int i = 0; i < t->ndim; i++) {
+			assert(t->dim[i] == s->dim[i]);
+		}
+		m = 1;
+		k = integer_product(&s->dim[t->ndim], ndim_diff);
+	}
+	else
+	{
+		assert(axrange == TENSOR_AXIS_RANGE_TRAILING);
+		// check dimension compatibility
+		for (int i = 0; i < t->ndim; i++) {
+			assert(t->dim[i] == s->dim[ndim_diff + i]);
+		}
+		m = integer_product(s->dim, ndim_diff);
+		k = 1;
+	}
+
+	const int ret = mojo_gpu_multiply_pointwise(s->ctx, s->dtype, t->dtype, m, nt, k, s->data, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for pointwise multiplication of tensors failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1697,7 +2058,7 @@ void dense_tensor_multiply_axes(const struct dense_tensor* restrict s, const int
 		memcpy( rdim, s->dim, i_ax_start * sizeof(ct_long));
 		memcpy(&rdim[i_ax_start], &t->dim[axrange_t == TENSOR_AXIS_RANGE_LEADING ? ndim_mult : 0], (t->ndim - ndim_mult) * sizeof(ct_long));
 		memcpy(&rdim[i_ax_start + t->ndim - ndim_mult], &s->dim[i_ax_start + ndim_mult], (s->ndim - i_ax_start - ndim_mult) * sizeof(ct_long));
-		allocate_dense_tensor(s->dtype, s->ndim + t->ndim - 2*ndim_mult, rdim, r);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim + t->ndim - 2*ndim_mult, rdim, r);
 		ct_free(rdim);
 	}
 
@@ -1741,6 +2102,12 @@ void dense_tensor_multiply_axes_update(const void* alpha, const struct dense_ten
 
 	// outer dimension of 's' and 'r' as a matrix
 	const ct_long dim_outer = integer_product(s->dim, i_ax_start);
+	const ct_long m = integer_product(&r->dim[i_ax_start], t->ndim - ndim_mult);
+	const ct_long k = integer_product(&s->dim[i_ax_start], ndim_mult);
+	const ct_long n = integer_product(&s->dim[i_ax_start + ndim_mult], s->ndim - i_ax_start - ndim_mult);
+
+	#ifndef CT_ENABLE_GPU
+
 	// inner dimension of 's' as a matrix
 	const ct_long dim_inner_s = integer_product(&s->dim[i_ax_start], s->ndim - i_ax_start);
 	// inner dimension of 'r' as a matrix
@@ -1749,10 +2116,6 @@ void dense_tensor_multiply_axes_update(const void* alpha, const struct dense_ten
 	const ct_long tdt = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? integer_product(&t->dim[ndim_mult], t->ndim - ndim_mult) : integer_product(&t->dim[t->ndim - ndim_mult], ndim_mult));
 
 	const int transa = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? CblasTrans : CblasNoTrans);
-
-	const ct_long m = integer_product(&r->dim[i_ax_start], t->ndim - ndim_mult);
-	const ct_long k = integer_product(&s->dim[i_ax_start], ndim_mult);
-	const ct_long n = integer_product(&s->dim[i_ax_start + ndim_mult], s->ndim - i_ax_start - ndim_mult);
 
 	switch (s->dtype)
 	{
@@ -1802,6 +2165,79 @@ void dense_tensor_multiply_axes_update(const void* alpha, const struct dense_ten
 			assert(false);
 		}
 	}
+
+	#else
+
+	assert(s->ctx == t->ctx);
+	assert(s->ctx == r->ctx);
+
+	mojo_gpu_context* ctx = s->ctx;
+	const size_t dtype_size = sizeof_numeric_type(s->dtype);
+	int ret = 0;
+
+	// 't' as m x k matrix, or as k x m matrix (transposed) for multiplication with the leading axes of 't'
+	const int trans_t = (axrange_t == TENSOR_AXIS_RANGE_LEADING);
+
+	if (dim_outer == 1)
+	{
+		// single matrix multiplication r <- alpha * op(t) @ s + beta * r
+		ret = mojo_gpu_gemm(ctx, s->dtype, trans_t, 0, m, n, k, alpha, t->data, s->data, beta, r->data);
+	}
+	else
+	{
+		// map the batch of matrix multiplications to a single matrix multiplication:
+		// interpret 's' as dim_outer x k x n and 'r' as dim_outer x m x n array, permute the leading two axes,
+		// and compute r' <- alpha * op(t) @ s' + beta * r', with s' and r' as k x (dim_outer * n) and m x (dim_outer * n) matrices
+		// (the permutations are not required if k == 1 or m == 1, respectively)
+		const int perm[3] = { 1, 0, 2 };
+		const bool beta_zero = (memcmp(beta, numeric_zero(s->dtype), dtype_size) == 0);
+
+		mojo_gpu_tensor* s_tp = NULL;
+		const mojo_gpu_tensor* smat = s->data;
+		if (k > 1)
+		{
+			s_tp = mojo_gpu_tensor_malloc(ctx, dim_outer * k * n * dtype_size);
+			const ct_long sdim3[3] = { dim_outer, k, n };
+			ret = (s_tp == NULL ? -1 : mojo_gpu_transpose(ctx, s->dtype, 3, perm, sdim3, s->data, s_tp));
+			smat = s_tp;
+		}
+
+		mojo_gpu_tensor* r_tp = NULL;
+		mojo_gpu_tensor* rmat = r->data;
+		if (ret == 0 && m > 1)
+		{
+			r_tp = mojo_gpu_tensor_malloc(ctx, dim_outer * m * n * dtype_size);
+			ret = (r_tp == NULL ? -1 : 0);
+			if (ret == 0 && !beta_zero)
+			{
+				// previous entries of 'r' are only accessed for beta != 0
+				const ct_long rdim3[3] = { dim_outer, m, n };
+				ret = mojo_gpu_transpose(ctx, s->dtype, 3, perm, rdim3, r->data, r_tp);
+			}
+			rmat = r_tp;
+		}
+
+		if (ret == 0) {
+			ret = mojo_gpu_gemm(ctx, s->dtype, trans_t, 0, m, dim_outer * n, k, alpha, t->data, smat, beta, rmat);
+		}
+
+		if (ret == 0 && m > 1)
+		{
+			// permute back to dim_outer x m x n
+			const ct_long rdim3_tp[3] = { m, dim_outer, n };
+			ret = mojo_gpu_transpose(ctx, s->dtype, 3, perm, rdim3_tp, r_tp, r->data);
+		}
+
+		// temporary GPU tensors are released in stream order after the enqueued operations
+		mojo_gpu_tensor_free(ctx, r_tp, dim_outer * m * n * dtype_size);
+		mojo_gpu_tensor_free(ctx, s_tp, dim_outer * k * n * dtype_size);
+	}
+
+	if (ret < 0) {
+		logerror("GPU function for multiplying tensor axes failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1839,7 +2275,7 @@ void dense_tensor_dot(const void* alpha, const struct dense_tensor* restrict s, 
 		rdim[(s->ndim - ndim_mult) + i] = t->dim[offset_t + i];
 	}
 	// create new tensor 'r'
-	allocate_dense_tensor(s->dtype, ndimr, rdim, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, ndimr, rdim, r);
 	ct_free(rdim);
 
 	const int nlds = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? ndim_mult : s->ndim - ndim_mult);
@@ -1855,14 +2291,17 @@ void dense_tensor_dot(const void* alpha, const struct dense_tensor* restrict s, 
 	// trailing dimension of 't' as a matrix
 	const ct_long tdt = integer_product(&t->dim[nldt], t->ndim - nldt);
 
-	const int transa = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? CblasTrans : CblasNoTrans);
-	const int transb = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? CblasNoTrans : CblasTrans);
-
 	// matrix-matrix multiplication
 	const ct_long m = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? tds : lds);
 	const ct_long n = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? tdt : ldt);
 	const ct_long k = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? lds : tds);
 	assert(k == (axrange_t == TENSOR_AXIS_RANGE_LEADING ? ldt : tdt));
+
+	#ifndef CT_ENABLE_GPU
+
+	const int transa = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? CblasTrans : CblasNoTrans);
+	const int transb = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? CblasNoTrans : CblasTrans);
+
 	switch (s->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -1893,6 +2332,21 @@ void dense_tensor_dot(const void* alpha, const struct dense_tensor* restrict s, 
 			assert(false);
 		}
 	}
+
+	#else
+
+	assert(s->ctx == t->ctx);
+	assert(s->ctx == r->ctx);
+
+	// 's' is stored as k x m matrix (transposed) for multiplication with its leading axes,
+	// and 't' as n x k matrix (transposed) for multiplication with its trailing axes
+	const int ret = mojo_gpu_gemm(s->ctx, s->dtype, axrange_s == TENSOR_AXIS_RANGE_LEADING, axrange_t == TENSOR_AXIS_RANGE_TRAILING,
+		m, n, k, alpha, s->data, t->data, numeric_zero(s->dtype), r->data);
+	if (ret < 0) {
+		logerror("GPU function for tensor multiplication failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1944,14 +2398,17 @@ void dense_tensor_dot_update(const void* alpha, const struct dense_tensor* restr
 	// trailing dimension of 't' as a matrix
 	const ct_long tdt = integer_product(&t->dim[nldt], t->ndim - nldt);
 
-	const int transa = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? CblasTrans : CblasNoTrans);
-	const int transb = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? CblasNoTrans : CblasTrans);
-
 	// matrix-matrix multiplication
 	const ct_long m = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? tds : lds);
 	const ct_long n = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? tdt : ldt);
 	const ct_long k = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? lds : tds);
 	assert(k == (axrange_t == TENSOR_AXIS_RANGE_LEADING ? ldt : tdt));
+
+	#ifndef CT_ENABLE_GPU
+
+	const int transa = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? CblasTrans : CblasNoTrans);
+	const int transb = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? CblasNoTrans : CblasTrans);
+
 	switch (s->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -1980,6 +2437,21 @@ void dense_tensor_dot_update(const void* alpha, const struct dense_tensor* restr
 			assert(false);
 		}
 	}
+
+	#else
+
+	assert(s->ctx == t->ctx);
+	assert(s->ctx == r->ctx);
+
+	// 's' is stored as k x m matrix (transposed) for multiplication with its leading axes,
+	// and 't' as n x k matrix (transposed) for multiplication with its trailing axes
+	const int ret = mojo_gpu_gemm(s->ctx, s->dtype, axrange_s == TENSOR_AXIS_RANGE_LEADING, axrange_t == TENSOR_AXIS_RANGE_TRAILING,
+		m, n, k, alpha, s->data, t->data, beta, r->data);
+	if (ret < 0) {
+		logerror("GPU function for tensor multiplication failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -1994,6 +2466,8 @@ void dense_tensor_kronecker_product(const struct dense_tensor* restrict s, const
 
 	// tensors must have the same degree
 	assert(s->ndim == t->ndim);
+
+	#ifndef CT_ENABLE_GPU
 
 	if (s->ndim == 0)
 	{
@@ -2120,6 +2594,26 @@ void dense_tensor_kronecker_product(const struct dense_tensor* restrict s, const
 	}
 	reshape_dense_tensor(s->ndim, rdim, r);
 	ct_free(rdim);
+
+	#else
+
+	assert(s->ctx == t->ctx);
+
+	// dimensions of 'r'
+	ct_long* rdim = ct_malloc(s->ndim * sizeof(ct_long));
+	for (int i = 0; i < s->ndim; i++)
+	{
+		rdim[i] = s->dim[i] * t->dim[i];
+	}
+	allocate_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim, rdim, r);
+	ct_free(rdim);
+
+	const int ret = mojo_gpu_kronecker(s->ctx, s->dtype, s->ndim, s->dim, t->dim, s->data, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for the Kronecker product of tensors failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -2152,7 +2646,7 @@ void dense_tensor_concatenate(const struct dense_tensor* restrict tlist, const i
 	}
 
 	// allocate new tensor
-	allocate_dense_tensor(tlist[0].dtype, tlist[0].ndim, rdim, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(tlist[0].ctx) tlist[0].dtype, tlist[0].ndim, rdim, r);
 
 	ct_free(rdim);
 
@@ -2199,6 +2693,9 @@ void dense_tensor_concatenate_fill(const struct dense_tensor* restrict tlist, co
 
 	// leading dimensions
 	const ct_long ld = integer_product(r->dim, i_ax);
+
+	#ifndef CT_ENABLE_GPU
+
 	// trailing dimensions times data type size
 	const ct_long tdd = integer_product(&r->dim[i_ax + 1], r->ndim - (i_ax + 1)) * sizeof_numeric_type(r->dtype);
 
@@ -2214,6 +2711,30 @@ void dense_tensor_concatenate_fill(const struct dense_tensor* restrict tlist, co
 
 		offset += tlist[j].dim[i_ax];
 	}
+
+	#else
+
+	// trailing dimensions
+	const ct_long td = integer_product(&r->dim[i_ax + 1], r->ndim - (i_ax + 1));
+
+	// interpret 'r' as ld x r->dim[i_ax] x td array, and copy each tensor in the list
+	// (interpreted as ld x tlist[j].dim[i_ax] x td array) into the corresponding slice along the middle axis
+	ct_long offset = 0;
+	for (int j = 0; j < num_tensors; j++)
+	{
+		assert(tlist[j].ctx == r->ctx);
+
+		const ct_long cols = tlist[j].dim[i_ax] * td;
+		const int ret = mojo_gpu_copy_2d(r->ctx, r->dtype, ld, cols, tlist[j].data, 0, cols, r->data, offset * td, r->dim[i_ax] * td);
+		if (ret < 0) {
+			logerror("GPU function for concatenating tensors failed, return value: %i\n", ret);
+			return;
+		}
+
+		offset += tlist[j].dim[i_ax];
+	}
+
+	#endif
 }
 
 
@@ -2260,7 +2781,7 @@ void dense_tensor_block_diag(const struct dense_tensor* restrict tlist, const in
 	}
 
 	// allocate new tensor
-	allocate_zero_dense_tensor(tlist[0].dtype, ndim, rdim, r);
+	allocate_zero_dense_tensor(CT_GPU_CTX_ARG(tlist[0].ctx) tlist[0].dtype, ndim, rdim, r);
 
 	ct_free(rdim);
 	ct_free(i_ax_indicator);
@@ -2320,6 +2841,8 @@ void dense_tensor_block_diag_fill(const struct dense_tensor* restrict tlist, con
 	}
 	#endif
 
+	#ifndef CT_ENABLE_GPU
+
 	// effective dimensions used for indexing tensor slices
 	int ndim_eff = 0;
 	for (int i = 0; i < r->ndim; i++) {
@@ -2366,6 +2889,34 @@ void dense_tensor_block_diag_fill(const struct dense_tensor* restrict tlist, con
 	ct_free(index_r);
 	ct_free(index_t);
 	ct_free(offset);
+
+	#else
+
+	// offsets of the current block in 'r'
+	ct_long* offset = ct_calloc(r->ndim, sizeof(ct_long));
+
+	for (int j = 0; j < num_tensors; j++)
+	{
+		assert(tlist[j].ctx == r->ctx);
+
+		// insert the tensor as block, leaving the other entries of 'r' unchanged
+		const int ret = mojo_gpu_insert_block(r->ctx, r->dtype, r->ndim, tlist[j].dim, r->dim, offset, tlist[j].data, r->data);
+		if (ret < 0) {
+			logerror("GPU function for composing a block-diagonal tensor failed, return value: %i\n", ret);
+			break;
+		}
+
+		for (int i = 0; i < r->ndim; i++) {
+			if (i_ax_indicator[i]) {
+				offset[i] += tlist[j].dim[i];
+			}
+		}
+	}
+
+	ct_free(offset);
+
+	#endif
+
 	ct_free(i_ax_indicator);
 }
 
@@ -2385,8 +2936,8 @@ int dense_tensor_qr(const struct dense_tensor* restrict a, const enum qr_mode mo
 
 	const ct_long dim_q[2] = { m, l };
 	const ct_long dim_r[2] = { l, n };
-	allocate_dense_tensor(a->dtype, 2, dim_q, q);
-	allocate_dense_tensor(a->dtype, 2, dim_r, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, dim_q, q);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, dim_r, r);
 
 	return dense_tensor_qr_fill(a, mode, q, r);
 }
@@ -2394,29 +2945,16 @@ int dense_tensor_qr(const struct dense_tensor* restrict a, const enum qr_mode mo
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Compute the QR decomposition of the matrix 'a', and store the result in 'q' and 'r', which must have been allocated beforehand.
+/// \brief Compute the QR decomposition of the m x n matrix 'a_data' (row-major, in host memory) of numeric data type 'dtype' using LAPACK,
+/// and store the result in 'q_data' (m x l) and 'r_data' (l x n), with l = min(m, n) for the reduced and l = m for the complete QR decomposition.
 ///
-int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mode mode, struct dense_tensor* restrict q, struct dense_tensor* restrict r)
+static int dense_tensor_qr_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode,
+	const void* restrict a_data, void* restrict q_data, void* restrict r_data)
 {
-	assert(q->dtype == a->dtype);
-	assert(r->dtype == a->dtype);
-
-	// require matrices
-	assert(a->ndim == 2);
-	assert(q->ndim == 2);
-	assert(r->ndim == 2);
-
-	const ct_long m = a->dim[0];
-	const ct_long n = a->dim[1];
 	const ct_long k = lmin(m, n);
 	const ct_long l = (mode == QR_REDUCED ? k : m);
 
-	assert(q->dim[0] == m);
-	assert(q->dim[1] == l);
-	assert(r->dim[0] == l);
-	assert(r->dim[1] == n);
-
-	switch (a->dtype)
+	switch (dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
@@ -2426,7 +2964,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			float* t = ct_malloc(m * (mode == QR_REDUCED ? n : lmax(m, n)) * sizeof(float));
 
 			// copy 'a' into 't'
-			const float* adata = a->data;
+			const float* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -2459,7 +2997,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			float* rdata = r->data;
+			float* rdata = r_data;
 			for (ct_long i = 0; i < l; i++)
 			{
 				const ct_long numzero = lmin(i, n);
@@ -2496,7 +3034,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				float* qdata = q->data;
+				float* qdata = q_data;
 				for (ct_long i = 0; i < m; i++) {
 					for (ct_long j = 0; j < l; j++) {
 						// column-major order for 't'
@@ -2518,7 +3056,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			double* t = ct_malloc(m * (mode == QR_REDUCED ? n : lmax(m, n)) * sizeof(double));
 
 			// copy 'a' into 't'
-			const double* adata = a->data;
+			const double* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -2551,7 +3089,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			double* rdata = r->data;
+			double* rdata = r_data;
 			for (ct_long i = 0; i < l; i++)
 			{
 				const ct_long numzero = lmin(i, n);
@@ -2588,7 +3126,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				double* qdata = q->data;
+				double* qdata = q_data;
 				for (ct_long i = 0; i < m; i++) {
 					for (ct_long j = 0; j < l; j++) {
 						// column-major order for 't'
@@ -2610,7 +3148,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			scomplex* t = ct_malloc(m * (mode == QR_REDUCED ? n : lmax(m, n)) * sizeof(scomplex));
 
 			// copy 'a' into 't'
-			const scomplex* adata = a->data;
+			const scomplex* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -2643,7 +3181,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			scomplex* rdata = r->data;
+			scomplex* rdata = r_data;
 			for (ct_long i = 0; i < l; i++)
 			{
 				const ct_long numzero = lmin(i, n);
@@ -2680,7 +3218,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				scomplex* qdata = q->data;
+				scomplex* qdata = q_data;
 				for (ct_long i = 0; i < m; i++) {
 					for (ct_long j = 0; j < l; j++) {
 						// column-major order for 't'
@@ -2702,7 +3240,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			dcomplex* t = ct_malloc(m * (mode == QR_REDUCED ? n : lmax(m, n)) * sizeof(dcomplex));
 
 			// copy 'a' into 't'
-			const dcomplex* adata = a->data;
+			const dcomplex* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -2735,7 +3273,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			dcomplex* rdata = r->data;
+			dcomplex* rdata = r_data;
 			for (ct_long i = 0; i < l; i++)
 			{
 				const ct_long numzero = lmin(i, n);
@@ -2772,7 +3310,7 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				dcomplex* qdata = q->data;
+				dcomplex* qdata = q_data;
 				for (ct_long i = 0; i < m; i++) {
 					for (ct_long j = 0; j < l; j++) {
 						// column-major order for 't'
@@ -2799,6 +3337,74 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Compute the QR decomposition of the matrix 'a', and store the result in 'q' and 'r', which must have been allocated beforehand.
+///
+int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mode mode, struct dense_tensor* restrict q, struct dense_tensor* restrict r)
+{
+	assert(q->dtype == a->dtype);
+	assert(r->dtype == a->dtype);
+
+	// require matrices
+	assert(a->ndim == 2);
+	assert(q->ndim == 2);
+	assert(r->ndim == 2);
+
+	const ct_long m = a->dim[0];
+	const ct_long n = a->dim[1];
+	const ct_long k = lmin(m, n);
+	const ct_long l = (mode == QR_REDUCED ? k : m);
+
+	assert(q->dim[0] == m);
+	assert(q->dim[1] == l);
+	assert(r->dim[0] == l);
+	assert(r->dim[1] == n);
+
+	#ifndef CT_ENABLE_GPU
+
+	return dense_tensor_qr_host(a->dtype, m, n, mode, a->data, q->data, r->data);
+
+	#else
+
+	assert(a->ctx == q->ctx);
+	assert(a->ctx == r->ctx);
+
+	// download the matrix 'a' to host memory, compute the QR decomposition on the CPU, and upload the result
+	const size_t dtype_size = sizeof_numeric_type(a->dtype);
+	void* a_host = ct_malloc(m * n * dtype_size);
+	void* q_host = ct_malloc(m * l * dtype_size);
+	void* r_host = ct_malloc(l * n * dtype_size);
+
+	int ret = mojo_gpu_tensor_download(a->ctx, a->data, m * n * dtype_size, a_host);
+	if (ret < 0) {
+		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
+		ret = -3;
+	}
+	else
+	{
+		ret = dense_tensor_qr_host(a->dtype, m, n, mode, a_host, q_host, r_host);
+		if (ret == 0)
+		{
+			const int ret_q = mojo_gpu_tensor_upload(q->ctx, q->data, m * l * dtype_size, q_host);
+			const int ret_r = mojo_gpu_tensor_upload(r->ctx, r->data, l * n * dtype_size, r_host);
+			if (ret_q < 0 || ret_r < 0) {
+				logerror("uploading tensor to GPU failed, return values: %i, %i\n", ret_q, ret_r);
+				ret = -3;
+			}
+		}
+	}
+
+	ct_free(r_host);
+	ct_free(q_host);
+	ct_free(a_host);
+
+	return ret;
+
+	#endif
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Compute the RQ decomposition (upper triangular times isometry) of the matrix 'a', and store the result in 'r' and 'q' (will be allocated).
 ///
 int dense_tensor_rq(const struct dense_tensor* restrict a, const enum qr_mode mode, struct dense_tensor* restrict r, struct dense_tensor* restrict q)
@@ -2812,8 +3418,8 @@ int dense_tensor_rq(const struct dense_tensor* restrict a, const enum qr_mode mo
 
 	const ct_long dim_r[2] = { m, l };
 	const ct_long dim_q[2] = { l, n };
-	allocate_dense_tensor(a->dtype, 2, dim_r, r);
-	allocate_dense_tensor(a->dtype, 2, dim_q, q);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, dim_r, r);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, dim_q, q);
 
 	return dense_tensor_rq_fill(a, mode, r, q);
 }
@@ -2821,29 +3427,16 @@ int dense_tensor_rq(const struct dense_tensor* restrict a, const enum qr_mode mo
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Compute the RQ decomposition (upper triangular times isometry) of the matrix 'a', and store the result in 'r' and 'q', which must have been allocated beforehand.
+/// \brief Compute the RQ decomposition of the m x n matrix 'a_data' (row-major, in host memory) of numeric data type 'dtype' using LAPACK,
+/// and store the result in 'r_data' (m x l) and 'q_data' (l x n), with l = min(m, n) for the reduced and l = n for the complete RQ decomposition.
 ///
-int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mode mode, struct dense_tensor* restrict r, struct dense_tensor* restrict q)
+static int dense_tensor_rq_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode,
+	const void* restrict a_data, void* restrict r_data, void* restrict q_data)
 {
-	assert(q->dtype == a->dtype);
-	assert(r->dtype == a->dtype);
-
-	// require matrices
-	assert(a->ndim == 2);
-	assert(r->ndim == 2);
-	assert(q->ndim == 2);
-
-	const ct_long m = a->dim[0];
-	const ct_long n = a->dim[1];
 	const ct_long k = lmin(m, n);
 	const ct_long l = (mode == QR_REDUCED ? k : n);
 
-	assert(r->dim[0] == m);
-	assert(r->dim[1] == l);
-	assert(q->dim[0] == l);
-	assert(q->dim[1] == n);
-
-	switch (a->dtype)
+	switch (dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
@@ -2856,7 +3449,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			const ct_long tshift_col = (mode == QR_REDUCED ? lmax(n - m, 0) : 0);
 
 			// copy 'a' into 't'
-			const float* adata = a->data;
+			const float* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -2890,7 +3483,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			float* rdata = r->data;
+			float* rdata = r_data;
 			const ct_long rshift_row = lmax(m - l, 0);
 			const ct_long rshift_col = lmax(l - m, 0);
 			for (ct_long i = 0; i < m; i++)
@@ -2930,7 +3523,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				float* qdata = q->data;
+				float* qdata = q_data;
 				for (ct_long i = 0; i < l; i++) {
 					for (ct_long j = 0; j < n; j++) {
 						// column-major order for 't'
@@ -2955,7 +3548,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			const ct_long tshift_col = (mode == QR_REDUCED ? lmax(n - m, 0) : 0);
 
 			// copy 'a' into 't'
-			const double* adata = a->data;
+			const double* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -2989,7 +3582,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			double* rdata = r->data;
+			double* rdata = r_data;
 			const ct_long rshift_row = lmax(m - l, 0);
 			const ct_long rshift_col = lmax(l - m, 0);
 			for (ct_long i = 0; i < m; i++)
@@ -3029,7 +3622,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				double* qdata = q->data;
+				double* qdata = q_data;
 				for (ct_long i = 0; i < l; i++) {
 					for (ct_long j = 0; j < n; j++) {
 						// column-major order for 't'
@@ -3054,7 +3647,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			const ct_long tshift_col = (mode == QR_REDUCED ? lmax(n - m, 0) : 0);
 
 			// copy 'a' into 't'
-			const scomplex* adata = a->data;
+			const scomplex* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -3088,7 +3681,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			scomplex* rdata = r->data;
+			scomplex* rdata = r_data;
 			const ct_long rshift_row = lmax(m - l, 0);
 			const ct_long rshift_col = lmax(l - m, 0);
 			for (ct_long i = 0; i < m; i++)
@@ -3128,7 +3721,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				scomplex* qdata = q->data;
+				scomplex* qdata = q_data;
 				for (ct_long i = 0; i < l; i++) {
 					for (ct_long j = 0; j < n; j++) {
 						// column-major order for 't'
@@ -3153,7 +3746,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			const ct_long tshift_col = (mode == QR_REDUCED ? lmax(n - m, 0) : 0);
 
 			// copy 'a' into 't'
-			const dcomplex* adata = a->data;
+			const dcomplex* adata = a_data;
 			for (ct_long i = 0; i < m; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -3187,7 +3780,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 			}
 
 			// copy entries in upper triangular part into 'r' matrix
-			dcomplex* rdata = r->data;
+			dcomplex* rdata = r_data;
 			const ct_long rshift_row = lmax(m - l, 0);
 			const ct_long rshift_col = lmax(l - m, 0);
 			for (ct_long i = 0; i < m; i++)
@@ -3227,7 +3820,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 					return -2;
 				}
 				// copy entries into 'q'
-				dcomplex* qdata = q->data;
+				dcomplex* qdata = q_data;
 				for (ct_long i = 0; i < l; i++) {
 					for (ct_long j = 0; j < n; j++) {
 						// column-major order for 't'
@@ -3254,20 +3847,82 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Compute the real eigenvalues of a real symmetric or complex Hermitian matrix 'a'.
+/// \brief Compute the RQ decomposition (upper triangular times isometry) of the matrix 'a', and store the result in 'r' and 'q', which must have been allocated beforehand.
 ///
-int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_tensor* restrict lambda)
+int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mode mode, struct dense_tensor* restrict r, struct dense_tensor* restrict q)
 {
-	assert(a->ndim == 2);
-	assert(a->dim[0] == a->dim[1]);
-	const ct_long n = a->dim[0];
+	assert(q->dtype == a->dtype);
+	assert(r->dtype == a->dtype);
 
+	// require matrices
+	assert(a->ndim == 2);
+	assert(r->ndim == 2);
+	assert(q->ndim == 2);
+
+	const ct_long m = a->dim[0];
+	const ct_long n = a->dim[1];
+	const ct_long k = lmin(m, n);
+	const ct_long l = (mode == QR_REDUCED ? k : n);
+
+	assert(r->dim[0] == m);
+	assert(r->dim[1] == l);
+	assert(q->dim[0] == l);
+	assert(q->dim[1] == n);
+
+	#ifndef CT_ENABLE_GPU
+
+	return dense_tensor_rq_host(a->dtype, m, n, mode, a->data, r->data, q->data);
+
+	#else
+
+	assert(a->ctx == r->ctx);
+	assert(a->ctx == q->ctx);
+
+	// download the matrix 'a' to host memory, compute the RQ decomposition on the CPU, and upload the result
+	const size_t dtype_size = sizeof_numeric_type(a->dtype);
+	void* a_host = ct_malloc(m * n * dtype_size);
+	void* r_host = ct_malloc(m * l * dtype_size);
+	void* q_host = ct_malloc(l * n * dtype_size);
+
+	int ret = mojo_gpu_tensor_download(a->ctx, a->data, m * n * dtype_size, a_host);
+	if (ret < 0) {
+		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
+		ret = -3;
+	}
+	else
+	{
+		ret = dense_tensor_rq_host(a->dtype, m, n, mode, a_host, r_host, q_host);
+		if (ret == 0)
+		{
+			const int ret_r = mojo_gpu_tensor_upload(r->ctx, r->data, m * l * dtype_size, r_host);
+			const int ret_q = mojo_gpu_tensor_upload(q->ctx, q->data, l * n * dtype_size, q_host);
+			if (ret_r < 0 || ret_q < 0) {
+				logerror("uploading tensor to GPU failed, return values: %i, %i\n", ret_r, ret_q);
+				ret = -3;
+			}
+		}
+	}
+
+	ct_free(q_host);
+	ct_free(r_host);
+	ct_free(a_host);
+
+	return ret;
+
+	#endif
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the real eigenvalues 'lambda_data' (vector of length n, in host memory) of the real symmetric or complex Hermitian
+/// n x n matrix 'a_work' (in host memory) of numeric data type 'dtype' using LAPACK. The entries of 'a_work' are overwritten.
+///
+static int dense_tensor_eigvalsh_host(const enum numeric_type dtype, const ct_long n, void* restrict a_work, void* restrict lambda_data)
+{
 	// row-major vs. column-major order not relevant here since eigenvalues are invariant under transposition
 
-	const ct_long dim_lambda[1] = { n };
-	allocate_dense_tensor(numeric_real_type(a->dtype), 1, dim_lambda, lambda);
-
-	switch (a->dtype)
+	switch (dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
@@ -3284,12 +3939,9 @@ int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_te
 			}
 			lwork = (lapack_int)work_size;
 			float* work = ct_malloc(lwork * sizeof(float));
-			const size_t nbytes = n*n * sizeof(float);
-			float* adata = ct_malloc(nbytes);
-			memcpy(adata, a->data, nbytes);
 			// data entries of 'adata' are overwritten
-			LAPACK_ssyev("N", "L", &nlp, adata, &nlp, lambda->data, work, &lwork, &info);
-			ct_free(adata);
+			float* adata = a_work;
+			LAPACK_ssyev("N", "L", &nlp, adata, &nlp, lambda_data, work, &lwork, &info);
 			ct_free(work);
 			if (info != 0) {
 				logerror("LAPACK function 'ssyev' failed, return value: %i\n", info);
@@ -3313,12 +3965,9 @@ int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_te
 			}
 			lwork = (lapack_int)work_size;
 			double* work = ct_malloc(lwork * sizeof(double));
-			const size_t nbytes = n*n * sizeof(double);
-			double* adata = ct_malloc(nbytes);
-			memcpy(adata, a->data, nbytes);
 			// data entries of 'adata' are overwritten
-			LAPACK_dsyev("N", "L", &nlp, adata, &nlp, lambda->data, work, &lwork, &info);
-			ct_free(adata);
+			double* adata = a_work;
+			LAPACK_dsyev("N", "L", &nlp, adata, &nlp, lambda_data, work, &lwork, &info);
 			ct_free(work);
 			if (info != 0) {
 				logerror("LAPACK function 'dsyev' failed, return value: %i\n", info);
@@ -3343,12 +3992,9 @@ int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_te
 			lwork = (lapack_int)work_size;
 			scomplex* work = ct_malloc(lwork * sizeof(scomplex));
 			float* rwork   = ct_malloc((lmax(1, 3*n - 2)) * sizeof(float));
-			const size_t nbytes = n*n * sizeof(scomplex);
-			scomplex* adata = ct_malloc(nbytes);
-			memcpy(adata, a->data, nbytes);
 			// data entries of 'adata' are overwritten
-			LAPACK_cheev("N", "L", &nlp, adata, &nlp, lambda->data, work, &lwork, rwork, &info);
-			ct_free(adata);
+			scomplex* adata = a_work;
+			LAPACK_cheev("N", "L", &nlp, adata, &nlp, lambda_data, work, &lwork, rwork, &info);
 			ct_free(rwork);
 			ct_free(work);
 			if (info != 0) {
@@ -3374,12 +4020,9 @@ int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_te
 			lwork = (lapack_int)work_size;
 			dcomplex* work = ct_malloc(lwork * sizeof(dcomplex));
 			double* rwork  = ct_malloc((lmax(1, 3*n - 2)) * sizeof(double));
-			const size_t nbytes = n*n * sizeof(dcomplex);
-			dcomplex* adata = ct_malloc(nbytes);
-			memcpy(adata, a->data, nbytes);
 			// data entries of 'adata' are overwritten
-			LAPACK_zheev("N", "L", &nlp, adata, &nlp, lambda->data, work, &lwork, rwork, &info);
-			ct_free(adata);
+			dcomplex* adata = a_work;
+			LAPACK_zheev("N", "L", &nlp, adata, &nlp, lambda_data, work, &lwork, rwork, &info);
 			ct_free(rwork);
 			ct_free(work);
 			if (info != 0) {
@@ -3402,6 +4045,67 @@ int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_te
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Compute the real eigenvalues of a real symmetric or complex Hermitian matrix 'a'.
+///
+int dense_tensor_eigvalsh(const struct dense_tensor* restrict a, struct dense_tensor* restrict lambda)
+{
+	assert(a->ndim == 2);
+	assert(a->dim[0] == a->dim[1]);
+	const ct_long n = a->dim[0];
+
+	const ct_long dim_lambda[1] = { n };
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) numeric_real_type(a->dtype), 1, dim_lambda, lambda);
+
+	#ifndef CT_ENABLE_GPU
+
+	// working copy of 'a', since its entries are overwritten by LAPACK
+	const size_t a_nbytes = n * n * sizeof_numeric_type(a->dtype);
+	void* a_work = ct_malloc(a_nbytes);
+	memcpy(a_work, a->data, a_nbytes);
+
+	const int ret = dense_tensor_eigvalsh_host(a->dtype, n, a_work, lambda->data);
+
+	ct_free(a_work);
+
+	return ret;
+
+	#else
+
+	// download the matrix 'a' to host memory (serving as working copy for LAPACK), compute the eigenvalues on the CPU, and upload the result
+	const size_t a_nbytes      = n * n * sizeof_numeric_type(a->dtype);
+	const size_t lambda_nbytes = n * sizeof_numeric_type(lambda->dtype);
+	void* a_host      = ct_malloc(a_nbytes);
+	void* lambda_host = ct_malloc(lambda_nbytes);
+
+	int ret = mojo_gpu_tensor_download(a->ctx, a->data, a_nbytes, a_host);
+	if (ret < 0) {
+		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
+		ret = -3;
+	}
+	else
+	{
+		ret = dense_tensor_eigvalsh_host(a->dtype, n, a_host, lambda_host);
+		if (ret == 0)
+		{
+			const int ret_up = mojo_gpu_tensor_upload(lambda->ctx, lambda->data, lambda_nbytes, lambda_host);
+			if (ret_up < 0) {
+				logerror("uploading tensor to GPU failed, return value: %i\n", ret_up);
+				ret = -3;
+			}
+		}
+	}
+
+	ct_free(lambda_host);
+	ct_free(a_host);
+
+	return ret;
+
+	#endif
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Compute the eigenvalues and -vectors of a (real symmetric or complex Hermitian) matrix 'a',
 /// and store the result in 'u' and 'lambda' (will be allocated).
 /// The eigenvalues are real and returned as vector.
@@ -3413,8 +4117,8 @@ int dense_tensor_eigh(const struct dense_tensor* restrict a, struct dense_tensor
 	assert(a->dim[0] == a->dim[1]);
 
 	const ct_long dim_lambda[1]  = { a->dim[0] };
-	allocate_dense_tensor(a->dtype, a->ndim, a->dim, u);
-	allocate_dense_tensor(numeric_real_type(a->dtype), 1, dim_lambda, lambda);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, a->ndim, a->dim, u);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) numeric_real_type(a->dtype), 1, dim_lambda, lambda);
 
 	return dense_tensor_eigh_fill(a, u, lambda);
 }
@@ -3422,33 +4126,18 @@ int dense_tensor_eigh(const struct dense_tensor* restrict a, struct dense_tensor
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Compute the eigenvalues and -vectors of a (real symmetric or complex Hermitian) matrix 'a',
-/// and store the result in 'u' and 'lambda', which must have been allocated beforehand.
-/// The eigenvalues are real and returned as vector.
+/// \brief Compute the eigenvalues 'lambda_data' (real vector of length n, in host memory) and eigenvectors 'u_data' (n x n matrix,
+/// in host memory) of the real symmetric or complex Hermitian n x n matrix 'a_work' (in host memory) of numeric data type 'dtype'
+/// using LAPACK. The entries of 'a_work' are overwritten.
 ///
-int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_tensor* restrict u, struct dense_tensor* restrict lambda)
+static int dense_tensor_eigh_host(const enum numeric_type dtype, const ct_long n, void* restrict a_work, void* restrict u_data, void* restrict lambda_data)
 {
-	assert(u->dtype == a->dtype);
-	assert(lambda->dtype == numeric_real_type(a->dtype));
-
-	assert(a->ndim == 2);
-	assert(u->ndim == 2);
-	assert(lambda->ndim == 1);
-
-	assert(a->dim[0] == a->dim[1]);
-	const ct_long n = a->dim[0];
-
-	assert(u->dim[0] == n);
-	assert(u->dim[1] == n);
-	assert(lambda->dim[0] == n);
-
-	switch (a->dtype)
+	switch (dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
-			// copy 'a' into 't' (as temporary matrix using column-major order)
-			float* t = ct_malloc(n*n * sizeof(float));
-			memcpy(t, a->data, n*n * sizeof(float));
+			// working copy of 'a' as temporary matrix 't' using column-major order (entries are overwritten)
+			float* t = a_work;
 
 			lapack_int info;
 			// query workspace size
@@ -3468,7 +4157,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			float* work       = ct_malloc(lwork * sizeof(float));
 			lapack_int* iwork = ct_malloc(liwork * sizeof(lapack_int));
 			// data entries of 't' are overwritten with result
-			LAPACK_ssyevd("V", "L", &nlp, t, &nlp, lambda->data, work, &lwork, iwork, &liwork, &info);
+			LAPACK_ssyevd("V", "L", &nlp, t, &nlp, lambda_data, work, &lwork, iwork, &liwork, &info);
 			ct_free(iwork);
 			ct_free(work);
 			if (info != 0) {
@@ -3477,7 +4166,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			}
 
 			// convert from column-major to row-major ordering
-			float* udata = u->data;
+			float* udata = u_data;
 			for (ct_long i = 0; i < n; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -3485,15 +4174,13 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 				}
 			}
 
-			ct_free(t);
 
 			break;
 		}
 		case CT_DOUBLE_REAL:
 		{
-			// copy 'a' into 't' (as temporary matrix using column-major order)
-			double* t = ct_malloc(n*n * sizeof(double));
-			memcpy(t, a->data, n*n * sizeof(double));
+			// working copy of 'a' as temporary matrix 't' using column-major order (entries are overwritten)
+			double* t = a_work;
 
 			lapack_int info;
 			// query workspace size
@@ -3513,7 +4200,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			double* work      = ct_malloc(lwork * sizeof(double));
 			lapack_int* iwork = ct_malloc(liwork * sizeof(lapack_int));
 			// data entries of 't' are overwritten with result
-			LAPACK_dsyevd("V", "L", &nlp, t, &nlp, lambda->data, work, &lwork, iwork, &liwork, &info);
+			LAPACK_dsyevd("V", "L", &nlp, t, &nlp, lambda_data, work, &lwork, iwork, &liwork, &info);
 			ct_free(iwork);
 			ct_free(work);
 			if (info != 0) {
@@ -3522,7 +4209,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			}
 
 			// convert from column-major to row-major ordering
-			double* udata = u->data;
+			double* udata = u_data;
 			for (ct_long i = 0; i < n; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -3530,15 +4217,13 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 				}
 			}
 
-			ct_free(t);
 
 			break;
 		}
 		case CT_SINGLE_COMPLEX:
 		{
-			// copy 'a' into 't' (as temporary matrix using column-major order)
-			scomplex* t = ct_malloc(n*n * sizeof(scomplex));
-			memcpy(t, a->data, n*n * sizeof(scomplex));
+			// working copy of 'a' as temporary matrix 't' using column-major order (entries are overwritten)
+			scomplex* t = a_work;
 			for (ct_long i = 0; i < n*n; i++) {
 				t[i] = conjf(t[i]);
 			}
@@ -3565,7 +4250,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			float* rwork      = ct_malloc(lrwork * sizeof(float));
 			lapack_int* iwork = ct_malloc(liwork * sizeof(lapack_int));
 			// data entries of 't' are overwritten with result
-			LAPACK_cheevd("V", "L", &nlp, t, &nlp, lambda->data, work, &lwork, rwork, &lrwork, iwork, &liwork, &info);
+			LAPACK_cheevd("V", "L", &nlp, t, &nlp, lambda_data, work, &lwork, rwork, &lrwork, iwork, &liwork, &info);
 			ct_free(iwork);
 			ct_free(rwork);
 			ct_free(work);
@@ -3575,7 +4260,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			}
 
 			// convert from column-major to row-major ordering
-			scomplex* udata = u->data;
+			scomplex* udata = u_data;
 			for (ct_long i = 0; i < n; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -3583,15 +4268,13 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 				}
 			}
 
-			ct_free(t);
 
 			break;
 		}
 		case CT_DOUBLE_COMPLEX:
 		{
-			// copy 'a' into 't' (as temporary matrix using column-major order)
-			dcomplex* t = ct_malloc(n*n * sizeof(dcomplex));
-			memcpy(t, a->data, n*n * sizeof(dcomplex));
+			// working copy of 'a' as temporary matrix 't' using column-major order (entries are overwritten)
+			dcomplex* t = a_work;
 			for (ct_long i = 0; i < n*n; i++) {
 				t[i] = conj(t[i]);
 			}
@@ -3618,7 +4301,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			double* rwork     = ct_malloc(lrwork * sizeof(double));
 			lapack_int* iwork = ct_malloc(liwork * sizeof(lapack_int));
 			// data entries of 't' are overwritten with result
-			LAPACK_zheevd("V", "L", &nlp, t, &nlp, lambda->data, work, &lwork, rwork, &lrwork, iwork, &liwork, &info);
+			LAPACK_zheevd("V", "L", &nlp, t, &nlp, lambda_data, work, &lwork, rwork, &lrwork, iwork, &liwork, &info);
 			ct_free(iwork);
 			ct_free(rwork);
 			ct_free(work);
@@ -3628,7 +4311,7 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 			}
 
 			// convert from column-major to row-major ordering
-			dcomplex* udata = u->data;
+			dcomplex* udata = u_data;
 			for (ct_long i = 0; i < n; i++) {
 				for (ct_long j = 0; j < n; j++) {
 					// column-major order for 't'
@@ -3636,7 +4319,6 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 				}
 			}
 
-			ct_free(t);
 
 			break;
 		}
@@ -3648,6 +4330,82 @@ int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_t
 	}
 
 	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the eigenvalues and -vectors of a (real symmetric or complex Hermitian) matrix 'a',
+/// and store the result in 'u' and 'lambda', which must have been allocated beforehand.
+/// The eigenvalues are real and returned as vector.
+///
+int dense_tensor_eigh_fill(const struct dense_tensor* restrict a, struct dense_tensor* restrict u, struct dense_tensor* restrict lambda)
+{
+	assert(u->dtype == a->dtype);
+	assert(lambda->dtype == numeric_real_type(a->dtype));
+
+	assert(a->ndim == 2);
+	assert(u->ndim == 2);
+	assert(lambda->ndim == 1);
+
+	assert(a->dim[0] == a->dim[1]);
+	const ct_long n = a->dim[0];
+
+	assert(u->dim[0] == n);
+	assert(u->dim[1] == n);
+	assert(lambda->dim[0] == n);
+
+	#ifndef CT_ENABLE_GPU
+
+	// working copy of 'a', since its entries are overwritten by LAPACK
+	const size_t a_nbytes = n * n * sizeof_numeric_type(a->dtype);
+	void* a_work = ct_malloc(a_nbytes);
+	memcpy(a_work, a->data, a_nbytes);
+
+	const int ret = dense_tensor_eigh_host(a->dtype, n, a_work, u->data, lambda->data);
+
+	ct_free(a_work);
+
+	return ret;
+
+	#else
+
+	assert(a->ctx == u->ctx);
+	assert(a->ctx == lambda->ctx);
+
+	// download the matrix 'a' to host memory (serving as working copy for LAPACK), compute the eigen-decomposition on the CPU, and upload the result
+	const size_t a_nbytes      = n * n * sizeof_numeric_type(a->dtype);
+	const size_t lambda_nbytes = n * sizeof_numeric_type(lambda->dtype);
+	void* a_host      = ct_malloc(a_nbytes);
+	void* u_host      = ct_malloc(a_nbytes);
+	void* lambda_host = ct_malloc(lambda_nbytes);
+
+	int ret = mojo_gpu_tensor_download(a->ctx, a->data, a_nbytes, a_host);
+	if (ret < 0) {
+		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
+		ret = -3;
+	}
+	else
+	{
+		ret = dense_tensor_eigh_host(a->dtype, n, a_host, u_host, lambda_host);
+		if (ret == 0)
+		{
+			const int ret_u      = mojo_gpu_tensor_upload(u->ctx, u->data, a_nbytes, u_host);
+			const int ret_lambda = mojo_gpu_tensor_upload(lambda->ctx, lambda->data, lambda_nbytes, lambda_host);
+			if (ret_u < 0 || ret_lambda < 0) {
+				logerror("uploading tensor to GPU failed, return values: %i, %i\n", ret_u, ret_lambda);
+				ret = -3;
+			}
+		}
+	}
+
+	ct_free(lambda_host);
+	ct_free(u_host);
+	ct_free(a_host);
+
+	return ret;
+
+	#endif
 }
 
 
@@ -3668,11 +4426,298 @@ int dense_tensor_svd(const struct dense_tensor* restrict a, struct dense_tensor*
 	const ct_long dim_u[2]  = { m, k };
 	const ct_long dim_s[1]  = { k };
 	const ct_long dim_vh[2] = { k, n };
-	allocate_dense_tensor(a->dtype, 2, dim_u, u);
-	allocate_dense_tensor(numeric_real_type(a->dtype), 1, dim_s, s);
-	allocate_dense_tensor(a->dtype, 2, dim_vh, vh);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, dim_u, u);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) numeric_real_type(a->dtype), 1, dim_s, s);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, dim_vh, vh);
 
 	return dense_tensor_svd_fill(a, u, s, vh);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the "economical" singular value decomposition of the m x n matrix 'a_data' (row-major, in host memory) of numeric
+/// data type 'dtype' using LAPACK, and store the result in 'u_data' (m x k), 's_data' (real vector of length k) and 'vh_data' (k x n),
+/// with k = min(m, n), all in host memory. The output buffer 'u_data' (for m >= n) or 'vh_data' (for m < n) serves as working matrix;
+/// 'a_data' may refer to this buffer, in which case its entries are overwritten and no copy of 'a' is required.
+///
+static int dense_tensor_svd_host(const enum numeric_type dtype, const ct_long m, const ct_long n,
+	const void* a_data, void* u_data, void* restrict s_data, void* vh_data)
+{
+	const ct_long k = lmin(m, n);
+
+	// flipping u <-> vh to avoid transpositions due to column- vs. row-major convention
+
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:
+		{
+			if (m >= n)
+			{
+				// copy 'a' into 'u' (unless 'a_data' already refers to 'u')
+				if (a_data != u_data) {
+					memcpy(u_data, a_data, m*n * sizeof(float));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				float work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_sgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				float* work = ct_malloc(lwork * sizeof(float));
+				// data entries of 'u' are overwritten with result
+				LAPACK_sgesvd("S", "O", &nlp, &mlp, u_data, &klp, s_data, vh_data, &nlp, NULL, &klp, work, &lwork, &info);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+			else  // m < n
+			{
+				// copy 'a' into 'vh' (unless 'a_data' already refers to 'vh')
+				if (a_data != vh_data) {
+					memcpy(vh_data, a_data, m*n * sizeof(float));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				float work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_sgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				float* work = ct_malloc(lwork * sizeof(float));
+				// data entries of 'vh' are overwritten with result
+				LAPACK_sgesvd("O", "S", &nlp, &mlp, vh_data, &nlp, s_data, NULL, &nlp, u_data, &klp, work, &lwork, &info);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+
+			break;
+		}
+		case CT_DOUBLE_REAL:
+		{
+			if (m >= n)
+			{
+				// copy 'a' into 'u' (unless 'a_data' already refers to 'u')
+				if (a_data != u_data) {
+					memcpy(u_data, a_data, m*n * sizeof(double));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				double work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_dgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				double* work = ct_malloc(lwork * sizeof(double));
+				// data entries of 'u' are overwritten with result
+				LAPACK_dgesvd("S", "O", &nlp, &mlp, u_data, &klp, s_data, vh_data, &nlp, NULL, &klp, work, &lwork, &info);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+			else  // m < n
+			{
+				// copy 'a' into 'vh' (unless 'a_data' already refers to 'vh')
+				if (a_data != vh_data) {
+					memcpy(vh_data, a_data, m*n * sizeof(double));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				double work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_dgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				double* work = ct_malloc(lwork * sizeof(double));
+				// data entries of 'vh' are overwritten with result
+				LAPACK_dgesvd("O", "S", &nlp, &mlp, vh_data, &nlp, s_data, NULL, &nlp, u_data, &klp, work, &lwork, &info);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+
+			break;
+		}
+		case CT_SINGLE_COMPLEX:
+		{
+			if (m >= n)
+			{
+				// copy 'a' into 'u' (unless 'a_data' already refers to 'u')
+				if (a_data != u_data) {
+					memcpy(u_data, a_data, m*n * sizeof(scomplex));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				scomplex work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_cgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				scomplex* work = ct_malloc(lwork * sizeof(scomplex));
+				float* rwork   = ct_malloc(5*k * sizeof(float));
+				// data entries of 'u' are overwritten with result
+				LAPACK_cgesvd("S", "O", &nlp, &mlp, u_data, &klp, s_data, vh_data, &nlp, NULL, &klp, work, &lwork, rwork, &info);
+				ct_free(rwork);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+			else  // m < n
+			{
+				// copy 'a' into 'vh' (unless 'a_data' already refers to 'vh')
+				if (a_data != vh_data) {
+					memcpy(vh_data, a_data, m*n * sizeof(scomplex));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				scomplex work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_cgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				scomplex* work = ct_malloc(lwork * sizeof(scomplex));
+				float* rwork   = ct_malloc(5*k * sizeof(float));
+				// data entries of 'vh' are overwritten with result
+				LAPACK_cgesvd("O", "S", &nlp, &mlp, vh_data, &nlp, s_data, NULL, &nlp, u_data, &klp, work, &lwork, rwork, &info);
+				ct_free(rwork);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+
+			break;
+		}
+		case CT_DOUBLE_COMPLEX:
+		{
+			if (m >= n)
+			{
+				// copy 'a' into 'u' (unless 'a_data' already refers to 'u')
+				if (a_data != u_data) {
+					memcpy(u_data, a_data, m*n * sizeof(dcomplex));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				dcomplex work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_zgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				dcomplex* work = ct_malloc(lwork * sizeof(dcomplex));
+				double* rwork   = ct_malloc(5*k * sizeof(double));
+				// data entries of 'u' are overwritten with result
+				LAPACK_zgesvd("S", "O", &nlp, &mlp, u_data, &klp, s_data, vh_data, &nlp, NULL, &klp, work, &lwork, rwork, &info);
+				ct_free(rwork);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+			else  // m < n
+			{
+				// copy 'a' into 'vh' (unless 'a_data' already refers to 'vh')
+				if (a_data != vh_data) {
+					memcpy(vh_data, a_data, m*n * sizeof(dcomplex));
+				}
+
+				lapack_int info;
+				// query workspace size
+				lapack_int lwork = -1;
+				dcomplex work_size;
+				const lapack_int mlp = m;
+				const lapack_int nlp = n;
+				const lapack_int klp = k;
+				LAPACK_zgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
+				if (info != 0) {
+					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+				lwork = (lapack_int)work_size;
+				dcomplex* work = ct_malloc(lwork * sizeof(dcomplex));
+				double* rwork  = ct_malloc(5*k * sizeof(double));
+				// data entries of 'vh' are overwritten with result
+				LAPACK_zgesvd("O", "S", &nlp, &mlp, vh_data, &nlp, s_data, NULL, &nlp, u_data, &klp, work, &lwork, rwork, &info);
+				ct_free(rwork);
+				ct_free(work);
+				if (info != 0) {
+					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
+					return -1;
+				}
+			}
+
+			break;
+		}
+		default:
+		{
+			// unknown data type
+			assert(false);
+		}
+	}
+
+	return 0;
 }
 
 
@@ -3702,262 +4747,54 @@ int dense_tensor_svd_fill(const struct dense_tensor* restrict a, struct dense_te
 	assert(vh->dim[0] == k);
 	assert(vh->dim[1] == n);
 
-	// flipping u <-> vh to avoid transpositions due to column- vs. row-major convention
+	#ifndef CT_ENABLE_GPU
 
-	switch (a->dtype)
+	return dense_tensor_svd_host(a->dtype, m, n, a->data, u->data, s->data, vh->data);
+
+	#else
+
+	assert(a->ctx ==  u->ctx);
+	assert(a->ctx ==  s->ctx);
+	assert(a->ctx == vh->ctx);
+
+	// download the matrix 'a' to host memory, directly into the buffer serving as working matrix for LAPACK
+	// ('u' for m >= n, 'vh' for m < n), compute the singular value decomposition on the CPU, and upload the result
+	const size_t dtype_size = sizeof_numeric_type(a->dtype);
+	const size_t u_nbytes  = m * k * dtype_size;
+	const size_t s_nbytes  = k * sizeof_numeric_type(s->dtype);
+	const size_t vh_nbytes = k * n * dtype_size;
+	void*  u_host = ct_malloc(u_nbytes);
+	void*  s_host = ct_malloc(s_nbytes);
+	void* vh_host = ct_malloc(vh_nbytes);
+	void*  a_host = (m >= n ? u_host : vh_host);
+
+	int ret = mojo_gpu_tensor_download(a->ctx, a->data, m * n * dtype_size, a_host);
+	if (ret < 0) {
+		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
+		ret = -3;
+	}
+	else
 	{
-		case CT_SINGLE_REAL:
+		ret = dense_tensor_svd_host(a->dtype, m, n, a_host, u_host, s_host, vh_host);
+		if (ret == 0)
 		{
-			if (m >= n)
-			{
-				// copy 'a' into 'u'
-				memcpy(u->data, a->data, m*n * sizeof(float));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				float work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_sgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				float* work = ct_malloc(lwork * sizeof(float));
-				// data entries of 'u' are overwritten with result
-				LAPACK_sgesvd("S", "O", &nlp, &mlp, u->data, &klp, s->data, vh->data, &nlp, NULL, &klp, work, &lwork, &info);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
+			const int ret_u  = mojo_gpu_tensor_upload( u->ctx,  u->data,  u_nbytes,  u_host);
+			const int ret_s  = mojo_gpu_tensor_upload( s->ctx,  s->data,  s_nbytes,  s_host);
+			const int ret_vh = mojo_gpu_tensor_upload(vh->ctx, vh->data, vh_nbytes, vh_host);
+			if (ret_u < 0 || ret_s < 0 || ret_vh < 0) {
+				logerror("uploading tensor to GPU failed, return values: %i, %i, %i\n", ret_u, ret_s, ret_vh);
+				ret = -3;
 			}
-			else  // m < n
-			{
-				// copy 'a' into 'vh'
-				memcpy(vh->data, a->data, m*n * sizeof(float));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				float work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_sgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				float* work = ct_malloc(lwork * sizeof(float));
-				// data entries of 'vh' are overwritten with result
-				LAPACK_sgesvd("O", "S", &nlp, &mlp, vh->data, &nlp, s->data, NULL, &nlp, u->data, &klp, work, &lwork, &info);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'sgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-
-			break;
-		}
-		case CT_DOUBLE_REAL:
-		{
-			if (m >= n)
-			{
-				// copy 'a' into 'u'
-				memcpy(u->data, a->data, m*n * sizeof(double));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				double work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_dgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				double* work = ct_malloc(lwork * sizeof(double));
-				// data entries of 'u' are overwritten with result
-				LAPACK_dgesvd("S", "O", &nlp, &mlp, u->data, &klp, s->data, vh->data, &nlp, NULL, &klp, work, &lwork, &info);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-			else  // m < n
-			{
-				// copy 'a' into 'vh'
-				memcpy(vh->data, a->data, m*n * sizeof(double));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				double work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_dgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				double* work = ct_malloc(lwork * sizeof(double));
-				// data entries of 'vh' are overwritten with result
-				LAPACK_dgesvd("O", "S", &nlp, &mlp, vh->data, &nlp, s->data, NULL, &nlp, u->data, &klp, work, &lwork, &info);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'dgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-
-			break;
-		}
-		case CT_SINGLE_COMPLEX:
-		{
-			if (m >= n)
-			{
-				// copy 'a' into 'u'
-				memcpy(u->data, a->data, m*n * sizeof(scomplex));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				scomplex work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_cgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				scomplex* work = ct_malloc(lwork * sizeof(scomplex));
-				float* rwork   = ct_malloc(5*k * sizeof(float));
-				// data entries of 'u' are overwritten with result
-				LAPACK_cgesvd("S", "O", &nlp, &mlp, u->data, &klp, s->data, vh->data, &nlp, NULL, &klp, work, &lwork, rwork, &info);
-				ct_free(rwork);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-			else  // m < n
-			{
-				// copy 'a' into 'vh'
-				memcpy(vh->data, a->data, m*n * sizeof(scomplex));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				scomplex work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_cgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				scomplex* work = ct_malloc(lwork * sizeof(scomplex));
-				float* rwork   = ct_malloc(5*k * sizeof(float));
-				// data entries of 'vh' are overwritten with result
-				LAPACK_cgesvd("O", "S", &nlp, &mlp, vh->data, &nlp, s->data, NULL, &nlp, u->data, &klp, work, &lwork, rwork, &info);
-				ct_free(rwork);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'cgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-
-			break;
-		}
-		case CT_DOUBLE_COMPLEX:
-		{
-			if (m >= n)
-			{
-				// copy 'a' into 'u'
-				memcpy(u->data, a->data, m*n * sizeof(dcomplex));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				dcomplex work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_zgesvd("S", "O", &nlp, &mlp, NULL, &klp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				dcomplex* work = ct_malloc(lwork * sizeof(dcomplex));
-				double* rwork   = ct_malloc(5*k * sizeof(double));
-				// data entries of 'u' are overwritten with result
-				LAPACK_zgesvd("S", "O", &nlp, &mlp, u->data, &klp, s->data, vh->data, &nlp, NULL, &klp, work, &lwork, rwork, &info);
-				ct_free(rwork);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-			else  // m < n
-			{
-				// copy 'a' into 'vh'
-				memcpy(vh->data, a->data, m*n * sizeof(dcomplex));
-
-				lapack_int info;
-				// query workspace size
-				lapack_int lwork = -1;
-				dcomplex work_size;
-				const lapack_int mlp = m;
-				const lapack_int nlp = n;
-				const lapack_int klp = k;
-				LAPACK_zgesvd("O", "S", &nlp, &mlp, NULL, &nlp, NULL, NULL, &nlp, NULL, &klp, &work_size, &lwork, NULL, &info);
-				if (info != 0) {
-					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-				lwork = (lapack_int)work_size;
-				dcomplex* work = ct_malloc(lwork * sizeof(dcomplex));
-				double* rwork  = ct_malloc(5*k * sizeof(double));
-				// data entries of 'vh' are overwritten with result
-				LAPACK_zgesvd("O", "S", &nlp, &mlp, vh->data, &nlp, s->data, NULL, &nlp, u->data, &klp, work, &lwork, rwork, &info);
-				ct_free(rwork);
-				ct_free(work);
-				if (info != 0) {
-					logerror("LAPACK function 'zgesvd' failed, return value: %i\n", info);
-					return -1;
-				}
-			}
-
-			break;
-		}
-		default:
-		{
-			// unknown data type
-			assert(false);
 		}
 	}
 
-	return 0;
+	ct_free(vh_host);
+	ct_free( s_host);
+	ct_free( u_host);
+
+	return ret;
+
+	#endif
 }
 
 
@@ -3969,7 +4806,9 @@ int dense_tensor_svd_fill(const struct dense_tensor* restrict a, struct dense_te
 void dense_tensor_block(const struct dense_tensor* restrict t, const ct_long* restrict bdim, const ct_long** idx, struct dense_tensor* restrict b)
 {
 	// create new tensor 'b' of same data type and degree as 't'
-	allocate_dense_tensor(t->dtype, t->ndim, bdim, b);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim, bdim, b);
+
+	#ifndef CT_ENABLE_GPU
 
 	if (t->ndim == 0)
 	{
@@ -4061,6 +4900,15 @@ void dense_tensor_block(const struct dense_tensor* restrict t, const ct_long* re
 	// clean up
 	ct_free(index_b);
 	ct_free(index_t);
+
+	#else
+
+	const int ret = mojo_gpu_block(t->ctx, t->dtype, t->ndim, t->dim, bdim, idx, t->data, b->data);
+	if (ret < 0) {
+		logerror("GPU function for extracting a tensor block failed, return value: %i\n", ret);
+	}
+
+	#endif
 }
 
 
@@ -4090,11 +4938,31 @@ bool dense_tensor_allclose(const struct dense_tensor* restrict s, const struct d
 
 	// compare entries
 	const ct_long nelem = dense_tensor_num_elements(s);
+
+	#ifndef CT_ENABLE_GPU
+
 	if (uniform_distance(s->dtype, nelem, s->data, t->data) > tol) {
 		return false;
 	}
 
 	return true;
+
+	#else
+
+	assert(s->ctx == t->ctx);
+
+	// count the entries deviating by more than 'tol'
+	// (equivalent to comparing the uniform distance with 'tol', since NaN differences are ignored by the maximum as well)
+	ct_long count;
+	const int ret = mojo_gpu_count_abs_diff_greater(s->ctx, s->dtype, nelem, s->data, t->data, tol, &count);
+	if (ret < 0) {
+		logerror("GPU function for comparing tensors failed, return value: %i\n", ret);
+		return false;
+	}
+
+	return count == 0;
+
+	#endif
 }
 
 
@@ -4107,6 +4975,8 @@ bool dense_tensor_allclose(const struct dense_tensor* restrict s, const struct d
 bool dense_tensor_is_zero(const struct dense_tensor* t, const double tol)
 {
 	const ct_long nelem = dense_tensor_num_elements(t);
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (t->dtype)
 	{
@@ -4159,6 +5029,20 @@ bool dense_tensor_is_zero(const struct dense_tensor* t, const double tol)
 	}
 
 	return true;
+
+	#else
+
+	// count the entries with absolute value greater than 'tol'
+	ct_long count;
+	const int ret = mojo_gpu_count_abs_greater(t->ctx, t->dtype, nelem, t->data, tol, &count);
+	if (ret < 0) {
+		logerror("GPU function for testing whether a tensor is zero failed, return value: %i\n", ret);
+		return false;
+	}
+
+	return count == 0;
+
+	#endif
 }
 
 
@@ -4177,6 +5061,8 @@ bool dense_tensor_is_identity(const struct dense_tensor* t, const double tol)
 	if (t->dim[0] != t->dim[1]) {
 		return false;
 	}
+
+	#ifndef CT_ENABLE_GPU
 
 	// entries
 	const ct_long n = t->dim[0] * t->dim[1];
@@ -4239,6 +5125,20 @@ bool dense_tensor_is_identity(const struct dense_tensor* t, const double tol)
 	}
 
 	return true;
+
+	#else
+
+	// count the entries deviating from the identity matrix by more than 'tol'
+	ct_long count;
+	const int ret = mojo_gpu_count_identity_deviation(t->ctx, t->dtype, t->dim[0], t->data, tol, &count);
+	if (ret < 0) {
+		logerror("GPU function for testing whether a tensor is the identity failed, return value: %i\n", ret);
+		return false;
+	}
+
+	return count == 0;
+
+	#endif
 }
 
 
@@ -4257,6 +5157,8 @@ bool dense_tensor_is_self_adjoint(const struct dense_tensor* t, const double tol
 	if (t->dim[0] != t->dim[1]) {
 		return false;
 	}
+
+	#ifndef CT_ENABLE_GPU
 
 	// entries
 	switch (t->dtype)
@@ -4318,6 +5220,20 @@ bool dense_tensor_is_self_adjoint(const struct dense_tensor* t, const double tol
 	}
 
 	return true;
+
+	#else
+
+	// count the entries deviating from the corresponding entries of the adjoint matrix by more than 'tol'
+	ct_long count;
+	const int ret = mojo_gpu_count_adjoint_deviation(t->ctx, t->dtype, t->dim[0], t->data, tol, &count);
+	if (ret < 0) {
+		logerror("GPU function for testing whether a tensor is self-adjoint failed, return value: %i\n", ret);
+		return false;
+	}
+
+	return count == 0;
+
+	#endif
 }
 
 

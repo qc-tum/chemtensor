@@ -1,7 +1,7 @@
 /// \file dense_layer.c
 /// \brief Transformation effected by a dense neural network layer.
 
-#include <memory.h>
+#include <string.h>
 #include <math.h>
 #include "dense_layer.h"
 #include "activation_function.h"

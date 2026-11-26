@@ -2,7 +2,7 @@
 /// \brief Linear algebra operations for integer matrix and vector entries.
 
 #include <stdlib.h>
-#include <memory.h>
+#include <string.h>
 #include <assert.h>
 #include "integer_linear_algebra.h"
 

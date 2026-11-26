@@ -21,6 +21,10 @@ doc = [
 examples = [
     "pyscf",
 ]
+# Mojo runtime libraries required by GPU-enabled builds (version must match the Mojo compiler used for the build)
+gpu = [
+    "max-core==26.7.0",
+]
 
 [project.urls]
 homepage   = "https://github.com/qc-tum/chemtensor"

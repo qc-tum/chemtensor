@@ -8,6 +8,7 @@
 #include "numeric.h"
 #include "util.h"
 #include "rng.h"
+#include "gpu_context.h"
 
 
 //________________________________________________________________________________________________________________________
@@ -16,7 +17,12 @@
 ///
 struct dense_tensor
 {
-	void* data;               //!< data entries, array of dimension dim[0] x ... x dim[ndim-1]
+	#ifndef CT_ENABLE_GPU
+	void* data;               //!< data entries, logical array of dimension dim[0] x ... x dim[ndim-1]
+	#else
+	mojo_gpu_tensor* data;    //!< opaque pointer to a tensor in GPU memory, logical array of dimension dim[0] x ... x dim[ndim-1]
+	mojo_gpu_context* ctx;    //!< GPU device context of 'data' (not owned by the tensor)
+	#endif
 	ct_long* dim;             //!< dimensions (width, height, ...)
 	enum numeric_type dtype;  //!< numeric data type
 	int ndim;                 //!< number of dimensions (degree)
@@ -28,11 +34,11 @@ struct dense_tensor
 
 // allocation and construction
 
-void allocate_dense_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
+void allocate_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
 
-void allocate_zero_dense_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
+void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
 
-void allocate_empty_dense_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
+void allocate_empty_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
 
 void delete_dense_tensor(struct dense_tensor* t);
 
@@ -116,7 +122,7 @@ static inline void next_tensor_index(const int ndim, const ct_long* dim, ct_long
 
 // trace and norm
 
-void dense_tensor_trace(const struct dense_tensor* t, void* ret);
+void dense_tensor_trace(const struct dense_tensor* t, void* trace);
 
 void dense_tensor_cyclic_partial_trace(const struct dense_tensor* t, const int ndim_trace, struct dense_tensor* r);
 
@@ -155,6 +161,8 @@ void dense_tensor_transpose(const int* perm, const struct dense_tensor* t, struc
 void dense_tensor_transpose_fill(const int* perm, const struct dense_tensor* t, struct dense_tensor* r);
 
 void dense_tensor_conjugate_transpose(const int* perm, const struct dense_tensor* t, struct dense_tensor* r);
+
+void dense_tensor_conjugate_transpose_fill(const int* perm, const struct dense_tensor* t, struct dense_tensor* r);
 
 
 //________________________________________________________________________________________________________________________
@@ -288,7 +296,7 @@ int dense_tensor_svd_fill(const struct dense_tensor* a, struct dense_tensor* u, 
 
 // extract a sub-block
 
-void dense_tensor_block(const struct dense_tensor* t, const ct_long* sdim, const ct_long** idx, struct dense_tensor* r);
+void dense_tensor_block(const struct dense_tensor* t, const ct_long* bdim, const ct_long** idx, struct dense_tensor* b);
 
 
 //________________________________________________________________________________________________________________________
