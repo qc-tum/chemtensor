@@ -8,8 +8,8 @@
 #include <string.h>
 
 
-/// \brief Memory alignment used in dynamic memory allocation, must be a power of 2.
-#define CT_MEM_DATA_ALIGN 16
+/// \brief Memory alignment used in dynamic memory allocation, must be a power of 2 (64 bytes corresponds to a typical cache line).
+#define CT_MEM_DATA_ALIGN 64
 
 
 //________________________________________________________________________________________________________________________

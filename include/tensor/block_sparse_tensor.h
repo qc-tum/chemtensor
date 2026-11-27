@@ -16,11 +16,13 @@
 /// \brief Block-sparse tensor structure.
 ///
 /// Sparsity structure is imposed by additive quantum numbers.
-/// The data of all blocks is stored in a single contiguous array.
+/// The data of all blocks is stored in a single contiguous array, in the order of 'block_list'.
+/// The start of each block within the array is aligned to 'CT_BLOCK_DATA_ALIGN' bytes (defined in block_sparse_tensor.c),
+/// i.e., there can be zero padding entries between consecutive blocks (but not before the first or after the last block).
 ///
 struct block_sparse_tensor
 {
-	void* data;                            //!< serialized data entries of dense blocks
+	void* data;                            //!< data entries of the dense blocks (contiguous array, including the zero padding entries between blocks)
 	struct dense_tensor** block_table;     //!< table of block pointers, array of size dim_sorted[0] x ... x dim_sorted[ndim-1]; contains NULL pointers for non-conserved quantum numbers
 	struct dense_tensor** block_list;      //!< linear array of non-zero block pointers
 	ct_long* table_index_list;             //!< table indices for each non-zero block (determining its quantum numbers); array of size nblocks x ndim
@@ -29,7 +31,7 @@ struct block_sparse_tensor
 	enum tensor_axis_direction* axis_dir;  //!< tensor axis directions
 	qnumber** axis_qnums_logical;          //!< logical quantum numbers along each axis (not necessarily sorted, can be duplicate)
 	qnumber** axis_qnums_sorted;           //!< unique quantum numbers along each axis (must be sorted and pairwise different)
-	ct_long nelem;                         //!< cumulative number of entries in all blocks (length of 'data' array)
+	ct_long nelem;                         //!< length of the 'data' array in units of entries, including the zero padding entries between blocks
 	ct_long nblocks;                       //!< number of non-zero blocks (length of 'block_list' array)
 	enum abelian_symmetry symm;            //!< abelian symmetry
 	enum numeric_type dtype;               //!< numeric data type

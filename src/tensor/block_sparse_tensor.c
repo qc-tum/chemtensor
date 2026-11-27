@@ -11,6 +11,20 @@
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Memory alignment (in bytes) of the data entries of each dense block within the contiguous data array of a block-sparse tensor;
+/// must be a power of 2 and a multiple of the size of each numeric data type, and must not exceed the alignment of the allocated
+/// data array ('CT_MEM_DATA_ALIGN' for arrays in host memory).
+///
+#define CT_BLOCK_DATA_ALIGN 64
+
+// the data arrays are allocated with 'ct_malloc' or 'ct_calloc', hence the block alignment must not exceed the alignment of these arrays
+static_assert(CT_BLOCK_DATA_ALIGN <= CT_MEM_DATA_ALIGN, "block data alignment must not exceed the memory allocation alignment");
+// the block offsets must be integer multiples of the size of each numeric data type (at most the size of a double-precision complex number)
+static_assert(CT_BLOCK_DATA_ALIGN % sizeof(dcomplex) == 0, "block data alignment must be a multiple of the size of each numeric data type");
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Utility function for setting the linear list of block pointers and corresponding table indices.
 ///
 static inline void block_sparse_tensor_fill_block_list_indices(struct block_sparse_tensor* t)
@@ -29,6 +43,44 @@ static inline void block_sparse_tensor_fill_block_list_indices(struct block_spar
 	}
 	assert(c == t->nblocks);
 	ct_free(index_block);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Allocate the contiguous data array of a block-sparse tensor and set the data pointers of the (still empty) dense blocks,
+/// which are arranged in the order of 'block_list', with the start of each block aligned to 'CT_BLOCK_DATA_ALIGN' bytes.
+/// Sets 't->data' and 't->nelem' (length of the array including the padding entries between blocks).
+/// The whole array (block and padding entries) is initialized with zeros.
+///
+static void block_sparse_tensor_allocate_block_data(struct block_sparse_tensor* t)
+{
+	const size_t dtype_size = sizeof_numeric_type(t->dtype);
+	assert(CT_BLOCK_DATA_ALIGN % dtype_size == 0);
+	// alignment in units of entries
+	const ct_long align = CT_BLOCK_DATA_ALIGN / dtype_size;
+
+	// total length of the array, with the offset of each block rounded up to the next multiple of the alignment
+	ct_long end = 0;
+	for (ct_long k = 0; k < t->nblocks; k++)
+	{
+		assert(t->block_list[k] != NULL);
+		end = ((end + align - 1) / align) * align + dense_tensor_num_elements(t->block_list[k]);
+	}
+	t->nelem = end;
+
+	t->data = ct_calloc(t->nelem, dtype_size);
+
+	// set dense block data pointers
+	// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+	ct_long offset = 0;
+	for (ct_long k = 0; k < t->nblocks; k++)
+	{
+		offset = ((offset + align - 1) / align) * align;
+		t->block_list[k]->data = (int8_t*)t->data + offset * dtype_size;
+		offset += dense_tensor_num_elements(t->block_list[k]);
+	}
+	assert(offset == t->nelem);
 }
 
 
@@ -61,6 +113,7 @@ static int compare_qnumber_count(const void* a, const void* b)
 		return 1;
 	}
 }
+
 
 //________________________________________________________________________________________________________________________
 ///
@@ -161,10 +214,9 @@ void allocate_block_sparse_tensor(const enum numeric_type dtype, const int ndim,
 		}
 	}
 
-	// allocate (still empty) dense tensor blocks and count total number of entries
+	// allocate (still empty) dense tensor blocks
 	const ct_long max_nblocks = integer_product(t->dim_sorted, ndim);
 	t->block_table = ct_calloc(max_nblocks, sizeof(struct dense_tensor*));
-	t->nelem = 0;
 	t->nblocks = 0;
 	ct_long* index_block = ct_calloc(ndim, sizeof(ct_long));
 	for (ct_long k = 0; k < max_nblocks; k++, next_tensor_index(ndim, t->dim_sorted, index_block))
@@ -189,7 +241,6 @@ void allocate_block_sparse_tensor(const enum numeric_type dtype, const int ndim,
 		ct_free(bdim);
 		t->block_table[k] = b;
 
-		t->nelem += dense_tensor_num_elements(b);
 		t->nblocks++;
 	}
 	ct_free(index_block);
@@ -206,24 +257,8 @@ void allocate_block_sparse_tensor(const enum numeric_type dtype, const int ndim,
 	}
 	ct_free(qcounts);
 
-	const size_t dtype_size = sizeof_numeric_type(t->dtype);
-
-	// contiguous array for block entries
-	t->data = ct_calloc(t->nelem, dtype_size);
-
-	// set dense block data pointers
-	// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
-	int8_t* pentries = (int8_t*)t->data;
-	for (ct_long k = 0; k < t->nblocks; k++)
-	{
-		struct dense_tensor* b = t->block_list[k];
-		assert(b != NULL);
-
-		// set data pointer
-		b->data = pentries;
-		const size_t nbytes = dense_tensor_num_elements(b) * dtype_size;
-		pentries += nbytes;
-	}
+	// contiguous array for block entries (initialized with zeros), and dense block data pointers
+	block_sparse_tensor_allocate_block_data(t);
 }
 
 
@@ -342,7 +377,7 @@ void copy_block_sparse_tensor(const struct block_sparse_tensor* restrict src, st
 		memcpy(dst->axis_qnums_logical[i], src->axis_qnums_logical[i], src->dim_logical[i] * sizeof(qnumber));
 	}
 
-	// copy contiguous array for block entries
+	// copy contiguous array for block entries (including the zero padding entries between blocks)
 	const size_t dtype_size = sizeof_numeric_type(dst->dtype);
 	dst->data = ct_malloc(dst->nelem * dtype_size);
 	memcpy(dst->data, src->data, dst->nelem * dtype_size);
@@ -699,7 +734,8 @@ void block_sparse_tensor_set_identity_blocks(struct block_sparse_tensor* t)
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Fill the non-zero blocks of a block-sparse tensor with random normal entries.
+/// \brief Fill the non-zero blocks of a block-sparse tensor with random normal entries
+/// (the padding entries between blocks remain zero).
 ///
 void block_sparse_tensor_fill_random_normal(const void* alpha, const void* shift, struct rng_state* rng_state, struct block_sparse_tensor* t)
 {
@@ -707,41 +743,57 @@ void block_sparse_tensor_fill_random_normal(const void* alpha, const void* shift
 	{
 		case CT_SINGLE_REAL:
 		{
-			float* data = t->data;
 			const float a = *((float*)alpha);
 			const float s = *((float*)shift);
-			for (ct_long j = 0; j < t->nelem; j++) {
-				data[j] = a * randnf(rng_state) + s;
+			for (ct_long k = 0; k < t->nblocks; k++)
+			{
+				float* data = t->block_list[k]->data;
+				const ct_long nelem = dense_tensor_num_elements(t->block_list[k]);
+				for (ct_long j = 0; j < nelem; j++) {
+					data[j] = a * randnf(rng_state) + s;
+				}
 			}
 			break;
 		}
 		case CT_DOUBLE_REAL:
 		{
-			double* data = t->data;
 			const double a = *((double*)alpha);
 			const double s = *((double*)shift);
-			for (ct_long j = 0; j < t->nelem; j++) {
-				data[j] = a * randn(rng_state) + s;
+			for (ct_long k = 0; k < t->nblocks; k++)
+			{
+				double* data = t->block_list[k]->data;
+				const ct_long nelem = dense_tensor_num_elements(t->block_list[k]);
+				for (ct_long j = 0; j < nelem; j++) {
+					data[j] = a * randn(rng_state) + s;
+				}
 			}
 			break;
 		}
 		case CT_SINGLE_COMPLEX:
 		{
-			scomplex* data = t->data;
 			const scomplex a = *((scomplex*)alpha);
 			const scomplex s = *((scomplex*)shift);
-			for (ct_long j = 0; j < t->nelem; j++) {
-				data[j] = a * crandnf(rng_state) + s;
+			for (ct_long k = 0; k < t->nblocks; k++)
+			{
+				scomplex* data = t->block_list[k]->data;
+				const ct_long nelem = dense_tensor_num_elements(t->block_list[k]);
+				for (ct_long j = 0; j < nelem; j++) {
+					data[j] = a * crandnf(rng_state) + s;
+				}
 			}
 			break;
 		}
 		case CT_DOUBLE_COMPLEX:
 		{
-			dcomplex* data = t->data;
 			const dcomplex a = *((dcomplex*)alpha);
 			const dcomplex s = *((dcomplex*)shift);
-			for (ct_long j = 0; j < t->nelem; j++) {
-				data[j] = a * crandn(rng_state) + s;
+			for (ct_long k = 0; k < t->nblocks; k++)
+			{
+				dcomplex* data = t->block_list[k]->data;
+				const ct_long nelem = dense_tensor_num_elements(t->block_list[k]);
+				for (ct_long j = 0; j < nelem; j++) {
+					data[j] = a * crandn(rng_state) + s;
+				}
 			}
 			break;
 		}
@@ -1026,13 +1078,13 @@ void dense_to_block_sparse_tensor_entries(const struct dense_tensor* restrict t,
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Generalized transpose of a tensor 't' such that
-/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't'.
+/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't',
+/// with optional complex conjugation of the entries in the same pass.
 ///
 /// Memory will be allocated for 'r'.
 ///
-void block_sparse_tensor_transpose(const int* restrict perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
+static void block_sparse_tensor_transpose_optional_conjugate(const int* restrict perm, const struct block_sparse_tensor* restrict t, const bool conjugate, struct block_sparse_tensor* restrict r)
 {
-	r->nelem   = t->nelem;
 	r->nblocks = t->nblocks;
 	r->symm    = t->symm;
 	r->dtype   = t->dtype;
@@ -1056,13 +1108,17 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 		assert(dense_tensor_num_elements(b) == 1);
 		// copy single number
 		memcpy(b->data, t->block_list[0]->data, sizeof_numeric_type(t->block_list[0]->dtype));
+		if (conjugate) {
+			conjugate_dense_tensor(b);
+		}
 		r->block_table = ct_calloc(1, sizeof(struct dense_tensor*));
 		r->block_list  = ct_calloc(1, sizeof(struct dense_tensor*));
 		r->block_table[0] = b;
 		r->block_list[0]  = b;
 		// set data pointer
 		r->data = b->data;
-		assert(r->nelem == 1);
+		r->nelem = 1;
+		assert(t->nelem == 1);
 		assert(r->nblocks == 1);
 
 		return;
@@ -1104,6 +1160,7 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 	ct_long* block_map = ct_calloc(max_nblocks, sizeof(ct_long));
 	ct_long* index_block_r = ct_malloc(r->ndim * sizeof(ct_long));
 	#ifndef NDEBUG
+	ct_long nelem_t = 0;
 	ct_long nelem_r = 0;
 	#endif
 	for (ct_long k = 0; k < t->nblocks; k++)
@@ -1134,12 +1191,13 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 		r->block_table[j] = br;
 
 		#ifndef NDEBUG
+		nelem_t += dense_tensor_num_elements(bt);
 		nelem_r += dense_tensor_num_elements(r->block_table[j]);
 		#endif
 	}
 	ct_free(index_block_r);
 	#ifndef NDEBUG
-	assert(nelem_r == r->nelem);
+	assert(nelem_r == nelem_t);
 	#endif
 
 	// block list and table indices
@@ -1147,23 +1205,10 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 	r->table_index_list = ct_malloc(r->nblocks * r->ndim * sizeof(ct_long));
 	block_sparse_tensor_fill_block_list_indices(r);
 
-	const size_t dtype_size = sizeof_numeric_type(r->dtype);
+	// contiguous array for block entries, and dense block data pointers
+	block_sparse_tensor_allocate_block_data(r);
 
-	// contiguous array for block entries
-	r->data = ct_malloc(r->nelem * dtype_size);
-
-	// set dense block data pointers
-	// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
-	int8_t* pentries = (int8_t*)r->data;
-	for (ct_long j = 0; j < r->nblocks; j++)
-	{
-		// set data pointer
-		r->block_list[j]->data = pentries;
-		const size_t nbytes = dense_tensor_num_elements(r->block_list[j]) * dtype_size;
-		pentries += nbytes;
-	}
-
-	// transpose the dense blocks
+	// transpose (and optionally conjugate) the dense blocks
 	#pragma omp parallel for schedule(dynamic)
 	for (ct_long j = 0; j < max_nblocks; j++)  // have to iterate over table for correct 'block_map' index
 	{
@@ -1171,7 +1216,12 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 		if (br == NULL) {
 			continue;
 		}
-		dense_tensor_transpose_fill(perm, t->block_list[block_map[j]], br);
+		if (conjugate) {
+			dense_tensor_conjugate_transpose_fill(perm, t->block_list[block_map[j]], br);
+		}
+		else {
+			dense_tensor_transpose_fill(perm, t->block_list[block_map[j]], br);
+		}
 	}
 
 	ct_free(block_map);
@@ -1180,15 +1230,28 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Generalized conjugate transpose of a tensor 't' such that
+/// \brief Generalized transpose of a tensor 't' such that
 /// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't'.
+///
+/// Memory will be allocated for 'r'.
+///
+void block_sparse_tensor_transpose(const int* restrict perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
+{
+	block_sparse_tensor_transpose_optional_conjugate(perm, t, false, r);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Generalized conjugate transpose of a tensor 't' such that
+/// the i-th axis in the output tensor 'r' is the perm[i]-th axis of the input tensor 't',
+/// with transposition and complex conjugation performed in a single pass.
 ///
 /// Memory will be allocated for 'r'.
 ///
 void block_sparse_tensor_conjugate_transpose(const int* restrict perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
 {
-	block_sparse_tensor_transpose(perm, t, r);
-	conjugate_block_sparse_tensor(r);
+	block_sparse_tensor_transpose_optional_conjugate(perm, t, true, r);
 }
 
 
@@ -1862,34 +1925,29 @@ void block_sparse_tensor_cast_dtype(struct block_sparse_tensor* t, const enum nu
 		return;
 	}
 
-	const size_t dtype_size_src = sizeof_numeric_type(t->dtype);
-	const size_t dtype_size_dst = sizeof_numeric_type(target_dtype);
-
-	// new contiguous array for block entries
-	void* dst_data = ct_malloc(t->nelem * dtype_size_dst);
-
-	memcast_dtype(dst_data, target_dtype, t->data, t->dtype, t->nelem);
-
-	// update block data pointers and data types
+	// remember the source array and block data pointers
+	void* src_data = t->data;
+	const enum numeric_type src_dtype = t->dtype;
+	void** src_block_data = ct_malloc(t->nblocks * sizeof(void*));
 	for (ct_long k = 0; k < t->nblocks; k++)
 	{
-		struct dense_tensor* b = t->block_list[k];
-		assert(b != NULL);
+		assert(t->block_list[k] != NULL);
+		src_block_data[k] = t->block_list[k]->data;
+		t->block_list[k]->dtype = target_dtype;
+	}
+	t->dtype = target_dtype;
 
-		// offset from base address in terms of number of entries
-		const ct_long n = (t->block_list[k]->data - t->data) / dtype_size_src;
-		assert(0 <= n && n < t->nelem);
-		// re-route pointer to destination array
-		// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
-		t->block_list[k]->data = (int8_t*)dst_data + n * dtype_size_dst;
+	// new contiguous array for block entries (the padded layout depends on the size of the numeric data type)
+	block_sparse_tensor_allocate_block_data(t);
 
-		b->dtype = target_dtype;
+	// cast entries block by block
+	for (ct_long k = 0; k < t->nblocks; k++)
+	{
+		memcast_dtype(t->block_list[k]->data, target_dtype, src_block_data[k], src_dtype, dense_tensor_num_elements(t->block_list[k]));
 	}
 
-	ct_free(t->data);
-	t->data = dst_data;
-
-	t->dtype = target_dtype;
+	ct_free(src_block_data);
+	ct_free(src_data);
 }
 
 

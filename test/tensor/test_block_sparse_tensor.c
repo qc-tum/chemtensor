@@ -491,6 +491,81 @@ char* test_block_sparse_tensor_transpose()
 }
 
 
+char* test_block_sparse_tensor_conjugate_transpose()
+{
+	struct rng_state rng_state;
+	seed_rng_state(29, &rng_state);
+
+	// dimensions, axis directions and quantum numbers, yielding blocks of various sizes
+	const ct_long dim[4] = { 7, 5, 6, 9 };
+	const enum tensor_axis_direction axis_dir[4] = { TENSOR_AXIS_OUT, TENSOR_AXIS_OUT, TENSOR_AXIS_IN, TENSOR_AXIS_IN };
+	const qnumber qnums0[7] = { 0, 1, -1, 1, 2, 0, 1 };
+	const qnumber qnums1[5] = { 1, 0, 0, -1, 2 };
+	const qnumber qnums2[6] = { 0, 1, 1, -1, 2, 3 };
+	const qnumber qnums3[9] = { 1, 0, 2, -1, 1, 0, 0, 3, -2 };
+	const qnumber* qnums[4] = { qnums0, qnums1, qnums2, qnums3 };
+
+	const int perms[3][4] = {
+		{ 2, 0, 3, 1 },
+		{ 3, 2, 1, 0 },
+		{ 0, 1, 2, 3 },
+	};
+
+	// data types
+	for (int idtype = 0; idtype < CT_NUM_NUMERIC_TYPES; idtype++)
+	{
+		// construct a random block-sparse tensor 't'
+		struct block_sparse_tensor t;
+		allocate_block_sparse_tensor(idtype, 4, dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &t);
+		block_sparse_tensor_fill_random_normal(numeric_one(t.dtype), numeric_zero(t.dtype), &rng_state, &t);
+
+		for (int p = 0; p < (int)ARRLEN(perms); p++)
+		{
+			// fused conjugate transposition
+			struct block_sparse_tensor r;
+			block_sparse_tensor_conjugate_transpose(perms[p], &t, &r);
+
+			// reference calculation: transposition followed by conjugation
+			struct block_sparse_tensor r_ref;
+			block_sparse_tensor_transpose(perms[p], &t, &r_ref);
+			conjugate_block_sparse_tensor(&r_ref);
+
+			// compare
+			if (!block_sparse_tensor_allclose(&r, &r_ref, 0.)) {
+				return "conjugate transposed block-sparse tensor does not match reference";
+			}
+
+			delete_block_sparse_tensor(&r_ref);
+			delete_block_sparse_tensor(&r);
+		}
+
+		delete_block_sparse_tensor(&t);
+
+		// special case: tensor of degree zero
+		struct block_sparse_tensor s;
+		allocate_block_sparse_tensor(idtype, 0, NULL, ABELIAN_SYMMETRY_U1, NULL, NULL, &s);
+		block_sparse_tensor_fill_random_normal(numeric_one(s.dtype), numeric_zero(s.dtype), &rng_state, &s);
+
+		struct block_sparse_tensor r;
+		block_sparse_tensor_conjugate_transpose(NULL, &s, &r);
+
+		struct block_sparse_tensor r_ref;
+		block_sparse_tensor_transpose(NULL, &s, &r_ref);
+		conjugate_block_sparse_tensor(&r_ref);
+
+		if (!block_sparse_tensor_allclose(&r, &r_ref, 0.)) {
+			return "conjugate transposed block-sparse tensor of degree zero does not match reference";
+		}
+
+		delete_block_sparse_tensor(&r_ref);
+		delete_block_sparse_tensor(&r);
+		delete_block_sparse_tensor(&s);
+	}
+
+	return 0;
+}
+
+
 char* test_block_sparse_tensor_reshape()
 {
 	hid_t file = H5Fopen("../test/tensor/data/test_block_sparse_tensor_reshape.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
