@@ -2039,6 +2039,8 @@ def conjugate_transpose(ctx: Handle, dtype: c_int, ndim: c_int, perm: Handle, td
 # ld x n x td and 'r' as ld x nind x td, r[j, k, c] = t[j, ind[k], c]. The indices are validated on the host and copied
 # to a temporary GPU buffer. The plain slice kernel uses one thread per output word (entries are copied as words according
 # to the size of the numeric data type, as for the transpose), such that consecutive threads write consecutive words.
+# The inverse operation (scatter) writes the entries of 't' (ld x nind x td) into the selected indices of 'r' (ld x n x td),
+# r[j, ind[k], c] = t[j, k, c], leaving all other entries of 'r' unchanged; the indices must be pairwise different.
 # The variant with scaling additionally multiplies the entries by s[k] (r[j, k, c] = s[k] t[j, ind[k], c]),
 # using one thread per output entry; 's' is either of the same numeric data type as 't' or real for complex 't'.
 #
@@ -2061,7 +2063,7 @@ def _slice_source_offset[itype: DType](
     return (Int(k), Int(src))
 
 
-def _slice_kernel[wtype: DType, itype: DType](
+def _slice_kernel[wtype: DType, itype: DType, scatter: Bool](
     r: MutPointer[Scalar[wtype], MutAnyOrigin],
     t: ImmPointer[Scalar[wtype], ImmutAnyOrigin],
     ind: ImmPointer[Int64, ImmutAnyOrigin],
@@ -2071,15 +2073,19 @@ def _slice_kernel[wtype: DType, itype: DType](
     size: Int64,
 ):
     """
-    Slice kernel, one thread per output word: 'tdw' is the number of words per trailing block (trailing dimension
-    times words per entry), and 'size' the number of output words.
+    Slice kernel, one thread per word of the sliced tensor (of dimensions ld x nind x td): 'tdw' is the number of words
+    per trailing block (trailing dimension times words per entry), and 'size' the number of words of the sliced tensor.
+    Selects the entries r[j, k, c] = t[j, ind[k], c] (gather), or writes them as r[j, ind[k], c] = t[j, k, c] if 'scatter' is True.
     """
     var idx = global_idx.x
     # kernel arguments must have fixed-width types
     if idx >= Int(size):
         return
     var ks = _slice_source_offset[itype](idx, ind, n, nind, tdw)
-    r[unsafe_offset=idx] = t[unsafe_offset=ks[1]]
+    comptime if scatter:
+        r[unsafe_offset=ks[1]] = t[unsafe_offset=idx]
+    else:
+        r[unsafe_offset=idx] = t[unsafe_offset=ks[1]]
 
 
 def _slice_scale_kernel[dtype: DType, itype: DType, t_complex: Bool, s_complex: Bool](
@@ -2137,30 +2143,44 @@ def _slice_indices_buffer(context: DeviceContext, n: Int64, nind: Int64, ind_ptr
     return ind_buf^
 
 
-def _slice_impl[wtype: DType, words: Int](
+def _slice_impl[wtype: DType, words: Int, scatter: Bool](
     ctx: Handle, ld: Int64, n: Int64, td: Int64, nind: Int64, ind_ptr: Handle, t_t: Handle, r_t: Handle,
 ) raises -> c_int:
     """
     Select the indices 'ind_ptr' (host array of length 'nind') along the middle axis of the tensor 't' of dimensions
-    ld x n x td, with entries consisting of 'words' words of type 'wtype', and store the result in 'r' (ld x nind x td).
+    ld x n x td, with entries consisting of 'words' words of type 'wtype', and store the result in 'r' (ld x nind x td);
+    or, if 'scatter' is True, write the entries of 't' (ld x nind x td) into the selected indices of 'r' (ld x n x td).
     """
     ref context = _context(ctx)
     if ld <= 0 or n <= 0 or td <= 0 or nind <= 0:
         raise Error("dimensions and number of indices must be positive")
+    comptime if scatter:
+        # pairwise different indices required (otherwise, several threads would write to the same entries)
+        if not ind_ptr:
+            raise Error("invalid 'ind' (NULL pointer)")
+        var pi = ind_ptr.value().unsafe_bitcast[Int64]()
+        var seen = List[Bool](length=Int(n), fill=False)
+        for k in range(Int(nind)):
+            var ik = Int(pi[unsafe_offset=k])
+            if ik >= 0 and ik < Int(n):
+                if seen[ik]:
+                    raise Error("scatter indices must be pairwise different, index ", ik, " appears more than once")
+                seen[ik] = True
     var ind_buf = _slice_indices_buffer(context, n, nind, ind_ptr)
     var tdw = Int(td) * words
-    var tsize = Int(ld) * Int(n) * tdw
-    var rsize = Int(ld) * Int(nind) * tdw
-    var t_buf = _borrow_buffer[wtype](context, t_t, tsize)
-    var r_buf = _borrow_buffer[wtype](context, r_t, rsize)
-    # use 32-bit index arithmetic if possible (all offsets are bounded by the input and output sizes)
-    if tsize <= Int(Int32.MAX) and rsize <= Int(Int32.MAX):
-        context.enqueue_function[_slice_kernel[wtype, DType.int32]](
-            r_buf, t_buf, ind_buf, n, nind, Int64(tdw), Int64(rsize), grid_dim=_num_blocks(rsize), block_dim=_block_dim,
+    # sizes of the full tensor (ld x n x td) and of the sliced tensor (ld x nind x td), in words
+    var full_size = Int(ld) * Int(n) * tdw
+    var sliced_size = Int(ld) * Int(nind) * tdw
+    var t_buf = _borrow_buffer[wtype](context, t_t, sliced_size if scatter else full_size)
+    var r_buf = _borrow_buffer[wtype](context, r_t, full_size if scatter else sliced_size)
+    # use 32-bit index arithmetic if possible (all offsets are bounded by the sizes of both tensors)
+    if full_size <= Int(Int32.MAX) and sliced_size <= Int(Int32.MAX):
+        context.enqueue_function[_slice_kernel[wtype, DType.int32, scatter]](
+            r_buf, t_buf, ind_buf, n, nind, Int64(tdw), Int64(sliced_size), grid_dim=_num_blocks(sliced_size), block_dim=_block_dim,
         )
     else:
-        context.enqueue_function[_slice_kernel[wtype, DType.int64]](
-            r_buf, t_buf, ind_buf, n, nind, Int64(tdw), Int64(rsize), grid_dim=_num_blocks(rsize), block_dim=_block_dim,
+        context.enqueue_function[_slice_kernel[wtype, DType.int64, scatter]](
+            r_buf, t_buf, ind_buf, n, nind, Int64(tdw), Int64(sliced_size), grid_dim=_num_blocks(sliced_size), block_dim=_block_dim,
         )
     return 0
 
@@ -2203,14 +2223,34 @@ def tensor_slice(ctx: Handle, dtype: c_int, ld: Int64, n: Int64, td: Int64, nind
     """
     try:
         if dtype == CT_SINGLE_REAL:
-            return _slice_impl[DType.uint32, 1](ctx, ld, n, td, nind, ind, t, r)
+            return _slice_impl[DType.uint32, 1, False](ctx, ld, n, td, nind, ind, t, r)
         if dtype == CT_DOUBLE_REAL or dtype == CT_SINGLE_COMPLEX:
-            return _slice_impl[DType.uint64, 1](ctx, ld, n, td, nind, ind, t, r)
+            return _slice_impl[DType.uint64, 1, False](ctx, ld, n, td, nind, ind, t, r)
         if dtype == CT_DOUBLE_COMPLEX:
-            return _slice_impl[DType.uint64, 2](ctx, ld, n, td, nind, ind, t, r)
+            return _slice_impl[DType.uint64, 2, False](ctx, ld, n, td, nind, ind, t, r)
         raise Error("unsupported numeric data type ", dtype)
     except e:
         print("GPU slice failed:", e)
+        return -1
+
+
+@export("mojo_gpu_slice_scatter")
+def tensor_slice_scatter(ctx: Handle, dtype: c_int, ld: Int64, n: Int64, td: Int64, nind: Int64, ind: Handle, t: Handle, r: Handle) abi("C") -> c_int:
+    """
+    Write the entries of the tensor 't' of dimensions ld x nind x td into the indices 'ind' (pairwise different) along the
+    middle axis of the tensor 'r' of dimensions ld x n x td: r[j, ind[k], c] = t[j, k, c] (inverse of 'mojo_gpu_slice').
+    Entries are copied as words according to the size of the numeric data type 'dtype'.
+    """
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _slice_impl[DType.uint32, 1, True](ctx, ld, n, td, nind, ind, t, r)
+        if dtype == CT_DOUBLE_REAL or dtype == CT_SINGLE_COMPLEX:
+            return _slice_impl[DType.uint64, 1, True](ctx, ld, n, td, nind, ind, t, r)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _slice_impl[DType.uint64, 2, True](ctx, ld, n, td, nind, ind, t, r)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU slice scatter failed:", e)
         return -1
 
 
@@ -2250,11 +2290,14 @@ def tensor_slice_scale(ctx: Handle, dtype: c_int, sdtype: c_int, ld: Int64, n: I
 # of entries), which are concatenated and copied to a temporary GPU buffer. Axes of 'b' with dimension 1 only contribute a
 # constant offset and are removed. The kernel uses one thread per output entry (coalesced writes), decomposing the output
 # index into the multi-index and summing the corresponding table entries.
+# The inverse operation (scatter) writes the entries of a block 'b' into 't' at the selected indices,
+# t[idx[0][i_0], ..., idx[d-1][i_{d-1}]] = b[i_0, ..., i_{d-1}], leaving all other entries of 't' unchanged; the indices
+# along each axis must be pairwise different. It uses the same kernel with one thread per entry of 'b' (coalesced reads).
 #
 
-def _block_kernel[wtype: DType, words: Int, itype: DType](
-    b: MutPointer[Scalar[wtype], MutAnyOrigin],
-    t: ImmPointer[Scalar[wtype], ImmutAnyOrigin],
+def _block_kernel[wtype: DType, words: Int, itype: DType, scatter: Bool](
+    dst: MutPointer[Scalar[wtype], MutAnyOrigin],
+    src: ImmPointer[Scalar[wtype], ImmutAnyOrigin],
     table: ImmPointer[Int64, ImmutAnyOrigin],
     bdim: _Dims,
     table_start: _Dims,
@@ -2263,9 +2306,10 @@ def _block_kernel[wtype: DType, words: Int, itype: DType](
     nelem: Int64,
 ):
     """
-    Block extraction kernel, one thread per output entry: 'bdim' are the (effective) dimensions of the output tensor,
-    'table_start' the start positions of the offset tables of the axes within 'table', and 'base' the constant input offset
-    of the removed axes (all offsets in units of entries).
+    Block extraction kernel, one thread per entry of the block 'b': 'bdim' are the (effective) dimensions of 'b',
+    'table_start' the start positions of the offset tables of the axes within 'table', and 'base' the constant offset in 't'
+    of the removed axes (all offsets in units of entries). Copies b[i] = t[offset(i)] with 'dst' = b and 'src' = t (gather),
+    or t[offset(i)] = b[i] with 'dst' = t and 'src' = b if 'scatter' is True.
     """
     var idx = global_idx.x
     # kernel arguments must have fixed-width types
@@ -2284,15 +2328,19 @@ def _block_kernel[wtype: DType, words: Int, itype: DType](
             rem = q
     var o = Int(off)
     comptime for w in range(words):
-        b[unsafe_offset=words * idx + w] = t[unsafe_offset=words * o + w]
+        comptime if scatter:
+            dst[unsafe_offset=words * o + w] = src[unsafe_offset=words * idx + w]
+        else:
+            dst[unsafe_offset=words * idx + w] = src[unsafe_offset=words * o + w]
 
 
-def _block_impl[wtype: DType, words: Int](
+def _block_impl[wtype: DType, words: Int, scatter: Bool](
     ctx: Handle, ndim: c_int, tdim_ptr: Handle, bdim_ptr: Handle, idx_ptr: Handle, t_t: Handle, b_t: Handle,
 ) raises -> c_int:
     """
     Extract the sub-block with dimensions 'bdim_ptr' of the tensor 't' of degree 'ndim' with dimensions 'tdim_ptr', selecting the
-    indices idx[k] (host array of 'ndim' pointers to host arrays of length bdim[k]) along each axis k.
+    indices idx[k] (host array of 'ndim' pointers to host arrays of length bdim[k]) along each axis k; or, if 'scatter' is True,
+    write the block 'b' into 't' at these indices (which must then be pairwise different along each axis).
     """
     ref context = _context(ctx)
     if ndim < 0:
@@ -2326,6 +2374,14 @@ def _block_impl[wtype: DType, words: Int](
             var v = Int(ik[unsafe_offset=i])
             if v < 0 or v >= tdim[k]:
                 raise Error("index ", v, " along axis ", k, " out of range [0, ", tdim[k], ")")
+        comptime if scatter:
+            # pairwise different indices required (otherwise, several threads would write to the same entries)
+            var seen = List[Bool](length=tdim[k], fill=False)
+            for i in range(bdim[k]):
+                var v = Int(ik[unsafe_offset=i])
+                if seen[v]:
+                    raise Error("scatter indices along axis ", k, " must be pairwise different, index ", v, " appears more than once")
+                seen[v] = True
         nelem *= bdim[k]
         if bdim[k] == 1:
             base += Int(ik[unsafe_offset=0]) * tstride[k]
@@ -2347,15 +2403,25 @@ def _block_impl[wtype: DType, words: Int](
     # the copy returns once the data has been staged, such that the host list may be released afterwards
     var table_buf = context.enqueue_create_buffer[DType.int64](len(table))
     context.enqueue_copy(table_buf, table.unsafe_ptr())
-    # use 32-bit index arithmetic for decomposing the output index if possible
-    if nelem <= Int(Int32.MAX):
-        context.enqueue_function[_block_kernel[wtype, words, DType.int32]](
-            b_buf, t_buf, table_buf, eff_bdim, eff_start, Int64(base), Int64(m), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
-        )
+    # use 32-bit index arithmetic for decomposing the block index if possible
+    comptime if scatter:
+        if nelem <= Int(Int32.MAX):
+            context.enqueue_function[_block_kernel[wtype, words, DType.int32, True]](
+                t_buf, b_buf, table_buf, eff_bdim, eff_start, Int64(base), Int64(m), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
+            )
+        else:
+            context.enqueue_function[_block_kernel[wtype, words, DType.int64, True]](
+                t_buf, b_buf, table_buf, eff_bdim, eff_start, Int64(base), Int64(m), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
+            )
     else:
-        context.enqueue_function[_block_kernel[wtype, words, DType.int64]](
-            b_buf, t_buf, table_buf, eff_bdim, eff_start, Int64(base), Int64(m), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
-        )
+        if nelem <= Int(Int32.MAX):
+            context.enqueue_function[_block_kernel[wtype, words, DType.int32, False]](
+                b_buf, t_buf, table_buf, eff_bdim, eff_start, Int64(base), Int64(m), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
+            )
+        else:
+            context.enqueue_function[_block_kernel[wtype, words, DType.int64, False]](
+                b_buf, t_buf, table_buf, eff_bdim, eff_start, Int64(base), Int64(m), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
+            )
     return 0
 
 
@@ -2367,14 +2433,34 @@ def tensor_block(ctx: Handle, dtype: c_int, ndim: c_int, tdim: Handle, bdim: Han
     """
     try:
         if dtype == CT_SINGLE_REAL:
-            return _block_impl[DType.uint32, 1](ctx, ndim, tdim, bdim, idx, t, b)
+            return _block_impl[DType.uint32, 1, False](ctx, ndim, tdim, bdim, idx, t, b)
         if dtype == CT_DOUBLE_REAL or dtype == CT_SINGLE_COMPLEX:
-            return _block_impl[DType.uint64, 1](ctx, ndim, tdim, bdim, idx, t, b)
+            return _block_impl[DType.uint64, 1, False](ctx, ndim, tdim, bdim, idx, t, b)
         if dtype == CT_DOUBLE_COMPLEX:
-            return _block_impl[DType.uint64, 2](ctx, ndim, tdim, bdim, idx, t, b)
+            return _block_impl[DType.uint64, 2, False](ctx, ndim, tdim, bdim, idx, t, b)
         raise Error("unsupported numeric data type ", dtype)
     except e:
         print("GPU block extraction failed:", e)
+        return -1
+
+
+@export("mojo_gpu_block_scatter")
+def tensor_block_scatter(ctx: Handle, dtype: c_int, ndim: c_int, tdim: Handle, bdim: Handle, idx: Handle, b: Handle, t: Handle) abi("C") -> c_int:
+    """
+    Write the block 'b' with dimensions 'bdim' into the tensor 't' of degree 'ndim' with dimensions 'tdim' at the indices
+    idx[k][0], ..., idx[k][bdim[k] - 1] (pairwise different) along each axis k (inverse of 'mojo_gpu_block').
+    Entries are copied as words according to the size of the numeric data type 'dtype'.
+    """
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _block_impl[DType.uint32, 1, True](ctx, ndim, tdim, bdim, idx, t, b)
+        if dtype == CT_DOUBLE_REAL or dtype == CT_SINGLE_COMPLEX:
+            return _block_impl[DType.uint64, 1, True](ctx, ndim, tdim, bdim, idx, t, b)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _block_impl[DType.uint64, 2, True](ctx, ndim, tdim, bdim, idx, t, b)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU block scatter failed:", e)
         return -1
 
 
@@ -2765,8 +2851,8 @@ def multiply_pointwise(ctx: Handle, sdtype: c_int, tdtype: c_int, m: Int64, n: I
 #
 # two-dimensional strided copy
 #
-# Copy of a 'rows' x 'cols' block of entries between matrices with arbitrary row strides (as 'cudaMemcpy2D', but with
-# offsets and strides in units of entries): dst[dst_offset + i * dst_stride + j] = src[src_offset + i * src_stride + j]
+# Copy of a 'rows' x 'cols' block of entries between matrices with arbitrary row strides (with offsets and strides
+# in units of entries): dst[dst_offset + i * dst_stride + j] = src[src_offset + i * src_stride + j]
 # for 0 <= i < rows and 0 <= j < cols. The kernel uses one thread per copied word (entries are copied as words according
 # to the size of the numeric data type, as for the transpose), such that consecutive threads access consecutive words
 # within each row.
@@ -2898,7 +2984,8 @@ def _matmul_scaled[dtype: DType, transpose_b: Bool](
         return val * SIMD[_dtype, width](alpha.cast[_dtype]())
 
     # enqueue the matrix-matrix multiplication on the GPU (asynchronous)
-    # (float32 uses TF32 tensor cores; 'use_tf32=False' is only supported on SM100 GPUs)
+    # (float32 may use reduced-precision matrix units, such as TF32 tensor cores on NVIDIA GPUs;
+    # the 'use_tf32=False' option of 'matmul' is not supported on all GPUs)
     if beta == 0:
         # previous entries of C are not accessed (as in BLAS)
         var c = TileTensor(c_buf, row_major(Coord(m, n)))

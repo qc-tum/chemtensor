@@ -22,7 +22,12 @@
 ///
 struct block_sparse_tensor
 {
+	#ifndef CT_ENABLE_GPU
 	void* data;                            //!< data entries of the dense blocks (contiguous array, including the zero padding entries between blocks)
+	#else
+	mojo_gpu_tensor* data;                 //!< opaque pointer to the data entries of the dense blocks in GPU memory (contiguous array, including the zero padding entries between blocks)
+	mojo_gpu_context* ctx;                 //!< GPU device context of 'data' (not owned by the tensor)
+	#endif
 	struct dense_tensor** block_table;     //!< table of block pointers, array of size dim_sorted[0] x ... x dim_sorted[ndim-1]; contains NULL pointers for non-conserved quantum numbers
 	struct dense_tensor** block_list;      //!< linear array of non-zero block pointers
 	ct_long* table_index_list;             //!< table indices for each non-zero block (determining its quantum numbers); array of size nblocks x ndim
@@ -44,7 +49,7 @@ struct block_sparse_tensor
 
 // allocation and construction
 
-void allocate_block_sparse_tensor(const enum numeric_type dtype, const int ndim, const ct_long* dim, const enum abelian_symmetry symm, const enum tensor_axis_direction* axis_dir, const qnumber** qnums, struct block_sparse_tensor* t);
+void allocate_block_sparse_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, const enum abelian_symmetry symm, const enum tensor_axis_direction* axis_dir, const qnumber** qnums, struct block_sparse_tensor* t);
 
 void allocate_block_sparse_tensor_like(const struct block_sparse_tensor* s, struct block_sparse_tensor* t);
 
@@ -237,11 +242,18 @@ void block_sparse_tensor_augment_identity_blocks(const struct block_sparse_tenso
 ///
 /// Entry-wise access is comparatively slow.
 ///
+/// If GPU support is enabled, the data entries of the tensor are downloaded to host memory once when creating the accessor,
+/// and the retrieved entry pointers refer to this snapshot in host memory: modifications of the entries via these pointers
+/// do not affect the tensor, and later modifications of the tensor are not reflected by the accessor.
+///
 struct block_sparse_tensor_entry_accessor
 {
 	const struct block_sparse_tensor* tensor;  //!< reference to tensor
 	ct_long** index_map_blocks;                //!< map from logical index to corresponding block index
 	ct_long** index_map_block_entries;         //!< map from logical index to corresponding block entry index
+	#ifdef CT_ENABLE_GPU
+	void* host_data;                           //!< snapshot of the contiguous data array of the tensor in host memory
+	#endif
 };
 
 

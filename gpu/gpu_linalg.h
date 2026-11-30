@@ -156,6 +156,11 @@ int mojo_gpu_conjugate_transpose(mojo_gpu_context* ctx, const enum numeric_type 
 /// 'ind' may be modified or freed after the function returns. 'r' must not overlap with 't'.
 int mojo_gpu_slice(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long ld, ct_long n, ct_long td, ct_long nind, const ct_long* ind, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
 
+/// \brief Enqueue the inverse of 'mojo_gpu_slice' (scatter): with 't' interpreted as row-major array of dimensions ld x nind x td and 'r' as ld x n x td,
+/// write r[j, ind[k], c] = t[j, k, c], leaving all other entries of 'r' unchanged. The indices 'ind' (array of length 'nind' in host memory) must be
+/// pairwise different and satisfy 0 <= ind[k] < n; 'ind' may be modified or freed after the function returns. 'r' must not overlap with 't'.
+int mojo_gpu_slice_scatter(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long ld, ct_long n, ct_long td, ct_long nind, const ct_long* ind, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
 /// \brief Enqueue slicing an axis of the tensor 't' as for 'mojo_gpu_slice', and multiply the entries along this axis by the vector 's' of length 'nind':
 /// r[j, k, c] = s[k] t[j, ind[k], c]. 'dtype' is the numeric data type of 't' and 'r',
 /// and 'sdtype' that of 's', which must be either 'dtype' or the corresponding real type.
@@ -177,6 +182,12 @@ int mojo_gpu_insert_block(mojo_gpu_context* ctx, const enum numeric_type dtype, 
 /// At most 8 dimensions of 'b' may be larger than 1. 'b' must not overlap with 't'.
 int mojo_gpu_block(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* tdim, const ct_long* bdim, const ct_long* const* idx,
 	const mojo_gpu_tensor* t, mojo_gpu_tensor* b);
+
+/// \brief Enqueue the inverse of 'mojo_gpu_block' (scatter): write the block 'b' with dimensions 'bdim' into the tensor 't' of degree 'ndim' with dimensions 'tdim',
+/// t[idx[0][i_0], ..., idx[ndim-1][i_{ndim-1}]] = b[i_0, ..., i_{ndim-1}], leaving all other entries of 't' unchanged. The indices along each axis must be pairwise
+/// different and satisfy 0 <= idx[k][i] < tdim[k]; same conventions as for 'mojo_gpu_block' otherwise. 't' must not overlap with 'b'.
+int mojo_gpu_block_scatter(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* tdim, const ct_long* bdim, const ct_long* const* idx,
+	const mojo_gpu_tensor* b, mojo_gpu_tensor* t);
 
 /// \brief Enqueue padding the tensor 't' of degree 'ndim' with dimensions 'dim' with zeros according to the leading and trailing padding widths
 /// 'pad_before' and 'pad_after' ('dim', 'pad_before' and 'pad_after' are arrays of length 'ndim' in host memory):
@@ -202,7 +213,7 @@ int mojo_gpu_broadcast(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_
 int mojo_gpu_multiply_pointwise(mojo_gpu_context* ctx, const enum numeric_type sdtype, const enum numeric_type tdtype, ct_long m, ct_long n, ct_long k,
 	const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
 
-/// \brief Enqueue copying a 'rows' x 'cols' block of entries between matrices with arbitrary row strides (similar to 'cudaMemcpy2D'):
+/// \brief Enqueue copying a 'rows' x 'cols' block of entries between matrices with arbitrary row strides:
 /// dst[dst_offset + i * dst_stride + j] = src[src_offset + i * src_stride + j] for 0 <= i < rows and 0 <= j < cols,
 /// with offsets and strides in units of entries of numeric data type 'dtype' (e.g., for concatenating tensors along an axis).
 /// The source and destination regions must not overlap.
@@ -223,7 +234,8 @@ int mojo_gpu_kronecker(mojo_gpu_context* ctx, const enum numeric_type dtype, con
 ///
 /// For beta != 0, a temporary GPU buffer of the size of C is used. For real data types, a transposed A is transposed
 /// explicitly into a temporary GPU buffer, whereas a transposed B does not require additional memory.
-/// Single precision variants use TF32 tensor cores for larger matrices, i.e., reduced precision (relative error around 1e-3).
+/// Single precision variants may use reduced-precision matrix units of the GPU for larger matrices (such as TF32 tensor cores on NVIDIA GPUs),
+/// resulting in a relative error around 1e-3.
 /// Complex matrix products are mapped to a single real matrix product of size m x 2k x 2n
 /// (using temporary GPU memory, which also absorbs the transpositions), i.e., the same number of floating-point operations as four real products.
 int mojo_gpu_gemm(mojo_gpu_context* ctx, const enum numeric_type dtype, const int trans_a, const int trans_b, ct_long m, ct_long n, ct_long k,

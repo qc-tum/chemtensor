@@ -2,6 +2,7 @@
 #include "block_sparse_tensor.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "../test_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -14,15 +15,20 @@ char* test_block_sparse_tensor_copy()
 		return "'H5Fopen' in test_block_sparse_tensor_copy failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 4;
 	const ct_long dims[4] = { 5, 13, 4, 7 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 4, dims, &t_dns);
-	if (read_hdf5_dataset(file, "t", hdf5_dcomplex_id, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 4, dims, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -69,7 +75,10 @@ char* test_block_sparse_tensor_copy()
 	delete_block_sparse_tensor(&t);
 	delete_dense_tensor(&t_dns);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -83,15 +92,20 @@ char* test_block_sparse_tensor_get_block()
 		return "'H5Fopen' in test_block_sparse_tensor_get_block failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 5;
 	const ct_long dims[5] = { 7, 4, 11, 5, 7 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, ndim, dims, &t_dns);
-	if (read_hdf5_dataset(file, "t", hdf5_dcomplex_id, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim, dims, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -162,7 +176,10 @@ char* test_block_sparse_tensor_get_block()
 	delete_block_sparse_tensor(&t);
 	delete_dense_tensor(&t_dns);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -176,7 +193,12 @@ char* test_block_sparse_tensor_cyclic_partial_trace()
 		return "'H5Fopen' in test_block_sparse_tensor_cyclic_partial_trace failed";
 	}
 
-	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 7;
 	const int ndim_trace = 2;
@@ -184,8 +206,8 @@ char* test_block_sparse_tensor_cyclic_partial_trace()
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, ndim, dims, &t_dns);
-	if (read_hdf5_dataset(file, "t", hdf5_scomplex_id, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim, dims, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -218,8 +240,8 @@ char* test_block_sparse_tensor_cyclic_partial_trace()
 
 	// read reference dense tensor from disk
 	struct dense_tensor t_tr_ref_dns;
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, ndim - 2*ndim_trace, dims + ndim_trace, &t_tr_ref_dns);
-	if (read_hdf5_dataset(file, "t_tr", hdf5_scomplex_id, t_tr_ref_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim - 2*ndim_trace, dims + ndim_trace, &t_tr_ref_dns);
+	if (read_hdf5_dense_tensor_data(file, "t_tr", &t_tr_ref_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -245,7 +267,10 @@ char* test_block_sparse_tensor_cyclic_partial_trace()
 	delete_dense_tensor(&t_tr_ref_dns);
 	delete_dense_tensor(&t_dns);
 
-	H5Tclose(hdf5_scomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -259,15 +284,20 @@ char* test_block_sparse_tensor_norm2()
 		return "'H5Fopen' in test_block_sparse_tensor_norm2 failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 4;
 	const ct_long dims[4] = { 4, 6, 13, 5 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, ndim, dims, &t_dns);
-	if (read_hdf5_dataset(file, "t", hdf5_dcomplex_id, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim, dims, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -316,7 +346,10 @@ char* test_block_sparse_tensor_norm2()
 	delete_block_sparse_tensor(&t);
 	delete_dense_tensor(&t_dns);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -329,6 +362,13 @@ char* test_block_sparse_tensor_invert_axis_quantum_numbers()
 	if (file < 0) {
 		return "'H5Fopen' in test_block_sparse_tensor_invert_axis_quantum_numbers failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 4;
 	const ct_long dim[4] = { 13, 8, 11, 10 };
@@ -364,10 +404,10 @@ char* test_block_sparse_tensor_invert_axis_quantum_numbers()
 
 		// read dense tensor from disk
 		struct dense_tensor t_dns;
-		allocate_dense_tensor(CT_SINGLE_REAL, 4, dim, &t_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 4, dim, &t_dns);
 		char varname[1024];
 		sprintf(varname, "t%i", is);
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_FLOAT, t_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &t_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -411,6 +451,10 @@ char* test_block_sparse_tensor_invert_axis_quantum_numbers()
 	ct_free(qnums_base);
 	ct_free(axis_dir);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -424,19 +468,26 @@ char* test_block_sparse_tensor_transpose()
 		return "'H5Fopen' in test_block_sparse_tensor_transpose failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 4;
 	const ct_long dim[4] = { 5, 4, 11, 7 };
 
 	// read dense tensors from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim, &t_dns);
-	if (read_hdf5_dataset(file, "t", H5T_NATIVE_DOUBLE, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor t_tp_ref;
 	const ct_long dim_ref[4] = { 4, 7, 11, 5 };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &t_tp_ref);
-	if (read_hdf5_dataset(file, "t_tp", H5T_NATIVE_DOUBLE, t_tp_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &t_tp_ref);
+	if (read_hdf5_dense_tensor_data(file, "t_tp", &t_tp_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -485,6 +536,10 @@ char* test_block_sparse_tensor_transpose()
 	delete_dense_tensor(&t_tp_ref);
 	delete_dense_tensor(&t_dns);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -493,6 +548,13 @@ char* test_block_sparse_tensor_transpose()
 
 char* test_block_sparse_tensor_conjugate_transpose()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(29, &rng_state);
 
@@ -516,7 +578,7 @@ char* test_block_sparse_tensor_conjugate_transpose()
 	{
 		// construct a random block-sparse tensor 't'
 		struct block_sparse_tensor t;
-		allocate_block_sparse_tensor(idtype, 4, dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &t);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) idtype, 4, dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &t);
 		block_sparse_tensor_fill_random_normal(numeric_one(t.dtype), numeric_zero(t.dtype), &rng_state, &t);
 
 		for (int p = 0; p < (int)ARRLEN(perms); p++)
@@ -543,7 +605,7 @@ char* test_block_sparse_tensor_conjugate_transpose()
 
 		// special case: tensor of degree zero
 		struct block_sparse_tensor s;
-		allocate_block_sparse_tensor(idtype, 0, NULL, ABELIAN_SYMMETRY_U1, NULL, NULL, &s);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) idtype, 0, NULL, ABELIAN_SYMMETRY_U1, NULL, NULL, &s);
 		block_sparse_tensor_fill_random_normal(numeric_one(s.dtype), numeric_zero(s.dtype), &rng_state, &s);
 
 		struct block_sparse_tensor r;
@@ -562,6 +624,10 @@ char* test_block_sparse_tensor_conjugate_transpose()
 		delete_block_sparse_tensor(&s);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
@@ -573,15 +639,20 @@ char* test_block_sparse_tensor_reshape()
 		return "'H5Fopen' in test_block_sparse_tensor_reshape failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 5;
 	const ct_long dim[5] = { 5, 7, 4, 11, 3 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, dim, &t_dns);
-	if (read_hdf5_dataset(file, "t", hdf5_dcomplex_id, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, dim, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -652,7 +723,10 @@ char* test_block_sparse_tensor_reshape()
 	ct_free(axis_dir);
 	delete_dense_tensor(&t_dns);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -666,13 +740,20 @@ char* test_block_sparse_tensor_matricize_axis()
 		return "'H5Fopen' in test_block_sparse_tensor_matricize_axis failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 4;
 	const ct_long dim[4] = { 7, 6, 4, 11 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_SINGLE_REAL, ndim, dim, &t_dns);
-	if (read_hdf5_dataset(file, "t", H5T_NATIVE_FLOAT, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, ndim, dim, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -723,11 +804,11 @@ char* test_block_sparse_tensor_matricize_axis()
 						dim_mat_ref[1] *= dim[i];
 					}
 				}
-				allocate_dense_tensor(CT_SINGLE_REAL, 2, dim_mat_ref, &mat_ref);
+				allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 2, dim_mat_ref, &mat_ref);
 				// read values from disk
 				char varname[1024];
 				sprintf(varname, "mat%i", i_ax_tns);
-				if (read_hdf5_dataset(file, varname, H5T_NATIVE_FLOAT, mat_ref.data) < 0) {
+				if (read_hdf5_dense_tensor_data(file, varname, &mat_ref) < 0) {
 					return "reading tensor entries from disk failed";
 				}
 				if (i_ax_mat == 1) {
@@ -769,6 +850,10 @@ char* test_block_sparse_tensor_matricize_axis()
 	ct_free(axis_dir);
 	delete_dense_tensor(&t_dns);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -782,13 +867,20 @@ char* test_block_sparse_tensor_slice()
 		return "'H5Fopen' in test_block_sparse_tensor_slice failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 4;
 	const ct_long dim[4] = { 6, 7, 11, 13 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_SINGLE_REAL, 4, dim, &t_dns);
-	if (read_hdf5_dataset(file, "t", H5T_NATIVE_FLOAT, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 4, dim, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -829,9 +921,9 @@ char* test_block_sparse_tensor_slice()
 	// read reference tensor from disk
 	struct dense_tensor s_ref;
 	const ct_long dim_s_ref[4] = { 6, 7, nind, 13 };
-	allocate_dense_tensor(CT_SINGLE_REAL, 4, dim_s_ref, &s_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 4, dim_s_ref, &s_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "s", H5T_NATIVE_FLOAT, s_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "s", &s_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -853,6 +945,10 @@ char* test_block_sparse_tensor_slice()
 	ct_free(axis_dir);
 	delete_dense_tensor(&t_dns);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -866,13 +962,20 @@ char* test_block_sparse_tensor_multiply_pointwise_vector()
 		return "'H5Fopen' in test_block_sparse_tensor_multiply_pointwise_vector failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 4;
 	const ct_long dim[4] = { 4, 7, 3, 11 };
 
 	// read dense tensor from disk
 	struct dense_tensor s_dns;
-	allocate_dense_tensor(CT_SINGLE_REAL, ndim, dim, &s_dns);
-	if (read_hdf5_dataset(file, "s", H5T_NATIVE_FLOAT, s_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, ndim, dim, &s_dns);
+	if (read_hdf5_dense_tensor_data(file, "s", &s_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -904,11 +1007,11 @@ char* test_block_sparse_tensor_multiply_pointwise_vector()
 		// load vector from disk
 		struct dense_tensor t;
 		const ct_long tdim[1] = { i == 0 ? dim[0] : dim[ndim - 1] };
-		allocate_dense_tensor(CT_SINGLE_REAL, 1, tdim, &t);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 1, tdim, &t);
 		// read values from disk
 		char varname[1024];
 		sprintf(varname, "t%i", i);
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_FLOAT, t.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &t) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -918,10 +1021,10 @@ char* test_block_sparse_tensor_multiply_pointwise_vector()
 
 		// reference tensors for checking
 		struct dense_tensor s_mult_t_ref;
-		allocate_dense_tensor(CT_SINGLE_REAL, ndim, dim, &s_mult_t_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, ndim, dim, &s_mult_t_ref);
 		// read values from disk
 		sprintf(varname, "s_mult_t%i", i);
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_FLOAT, s_mult_t_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &s_mult_t_ref) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -944,6 +1047,10 @@ char* test_block_sparse_tensor_multiply_pointwise_vector()
 	ct_free(axis_dir);
 	delete_dense_tensor(&s_dns);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -957,7 +1064,12 @@ char* test_block_sparse_tensor_multiply_axes()
 		return "'H5Fopen' in test_block_sparse_tensor_multiply_axes failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// symmetry
 	const enum abelian_symmetry symm = ABELIAN_SYMMETRY_U1;
@@ -967,8 +1079,8 @@ char* test_block_sparse_tensor_multiply_axes()
 		// read dense tensor from disk
 		struct dense_tensor s_dns;
 		const ct_long s_dim[6] = { 7, 4, 2, 11, 1, 5 };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 6, s_dim, &s_dns);
-		if (read_hdf5_dataset(file, "s", hdf5_dcomplex_id, s_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 6, s_dim, &s_dns);
+		if (read_hdf5_dense_tensor_data(file, "s", &s_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1006,9 +1118,9 @@ char* test_block_sparse_tensor_multiply_axes()
 
 		struct dense_tensor t_dns;
 		const ct_long t_dim[2][5] = { { 2, 11, 1, 6, 9 }, { 8, 3, 2, 11, 1 } };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, t_dim[i], &t_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, t_dim[i], &t_dns);
 		sprintf(varname, "t%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, t_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &t_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1050,10 +1162,10 @@ char* test_block_sparse_tensor_multiply_axes()
 		// reference tensor
 		struct dense_tensor r_ref;
 		const ct_long r_ref_dim[2][5] = { { 7, 4, 6, 9, 5 }, { 7, 4, 8, 3, 5 } };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, r_ref_dim[i], &r_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, r_ref_dim[i], &r_ref);
 		char varname[1024];
 		sprintf(varname, "r%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, r_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &r_ref) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1071,7 +1183,10 @@ char* test_block_sparse_tensor_multiply_axes()
 	delete_block_sparse_tensor(&t[0]);
 	delete_block_sparse_tensor(&s);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1084,6 +1199,13 @@ char* test_block_sparse_tensor_concatenate()
 	if (file < 0) {
 		return "'H5Fopen' in test_block_sparse_tensor_concatenate failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int num_tensors = 5;
 
@@ -1104,10 +1226,10 @@ char* test_block_sparse_tensor_concatenate()
 	{
 		// read dense tensor from disk
 		struct dense_tensor t_dns;
-		allocate_dense_tensor(CT_SINGLE_REAL, 4, dims[j], &t_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 4, dims[j], &t_dns);
 		char varname[1024];
 		sprintf(varname, "t%i", j);
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_FLOAT, t_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &t_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1138,9 +1260,9 @@ char* test_block_sparse_tensor_concatenate()
 	// load reference values from disk
 	struct dense_tensor r_ref;
 	const ct_long refdim[4] = { 13, 55, 11, 7 };
-	allocate_dense_tensor(CT_SINGLE_REAL, 4, refdim, &r_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 4, refdim, &r_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "r", H5T_NATIVE_FLOAT, r_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "r", &r_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -1155,6 +1277,10 @@ char* test_block_sparse_tensor_concatenate()
 		delete_block_sparse_tensor(&tlist[j]);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1167,6 +1293,13 @@ char* test_block_sparse_tensor_block_diag()
 	if (file < 0) {
 		return "'H5Fopen' in test_block_sparse_tensor_block_diag failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int num_tensors = 6;
 
@@ -1188,10 +1321,10 @@ char* test_block_sparse_tensor_block_diag()
 	{
 		// read dense tensor from disk
 		struct dense_tensor t_dns;
-		allocate_dense_tensor(CT_SINGLE_REAL, 5, dims[j], &t_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 5, dims[j], &t_dns);
 		char varname[1024];
 		sprintf(varname, "t%i", j);
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_FLOAT, t_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &t_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1222,9 +1355,9 @@ char* test_block_sparse_tensor_block_diag()
 	// load reference values from disk
 	struct dense_tensor r_ref;
 	const ct_long refdim[5] = { 4, 26, 5, 27, 28 };
-	allocate_dense_tensor(CT_SINGLE_REAL, 5, refdim, &r_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 5, refdim, &r_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "r", H5T_NATIVE_FLOAT, r_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "r", &r_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -1239,6 +1372,10 @@ char* test_block_sparse_tensor_block_diag()
 		delete_block_sparse_tensor(&tlist[j]);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1252,7 +1389,12 @@ char* test_block_sparse_tensor_dot()
 		return "'H5Fopen' in test_block_sparse_tensor_dot failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 8;       // overall number of involved dimensions
 	const int ndim_mult = 3;  // number of to-be contracted dimensions
@@ -1260,19 +1402,19 @@ char* test_block_sparse_tensor_dot()
 
 	// read dense tensors from disk
 	struct dense_tensor s_dns;
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, dims, &s_dns);
-	if (read_hdf5_dataset(file, "s", hdf5_dcomplex_id, s_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, dims, &s_dns);
+	if (read_hdf5_dense_tensor_data(file, "s", &s_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 6, dims + 2, &t_dns);
-	if (read_hdf5_dataset(file, "t", hdf5_dcomplex_id, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 6, dims + 2, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor r_ref;
 	const ct_long rdim_ref[5] = { 4, 11, 13, 3, 5 };
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, rdim_ref, &r_ref);
-	if (read_hdf5_dataset(file, "r", hdf5_dcomplex_id, r_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, rdim_ref, &r_ref);
+	if (read_hdf5_dense_tensor_data(file, "r", &r_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	assert(s_dns.ndim + t_dns.ndim - ndim_mult == ndim);
@@ -1360,7 +1502,10 @@ char* test_block_sparse_tensor_dot()
 	delete_dense_tensor(&s_dns);
 	delete_dense_tensor(&t_dns);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1374,7 +1519,12 @@ char* test_block_sparse_tensor_qr()
 		return "'H5Fopen' in test_block_sparse_tensor_qr failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// generic version and dummy special case
 	for (int c = 0; c < 2; c++)
@@ -1382,10 +1532,10 @@ char* test_block_sparse_tensor_qr()
 		// read dense tensor from disk
 		struct dense_tensor a_dns;
 		const ct_long dim[2] = { 173, 105 };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &a_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &a_dns);
 		char varname[1024];
 		sprintf(varname, "a%i", c);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &a_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1447,7 +1597,10 @@ char* test_block_sparse_tensor_qr()
 		delete_dense_tensor(&a_dns);
 	}
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1461,7 +1614,12 @@ char* test_block_sparse_tensor_rq()
 		return "'H5Fopen' in test_block_sparse_tensor_rq failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// generic version and dummy special case
 	for (int c = 0; c < 2; c++)
@@ -1469,10 +1627,10 @@ char* test_block_sparse_tensor_rq()
 		// read dense tensor from disk
 		struct dense_tensor a_dns;
 		const ct_long dim[2] = { 163, 115 };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &a_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &a_dns);
 		char varname[1024];
 		sprintf(varname, "a%i", c);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &a_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1534,7 +1692,10 @@ char* test_block_sparse_tensor_rq()
 		delete_dense_tensor(&a_dns);
 	}
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1548,7 +1709,12 @@ char* test_block_sparse_tensor_svd()
 		return "'H5Fopen' in test_block_sparse_tensor_svd failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// generic version and dummy special case
 	for (int c = 0; c < 2; c++)
@@ -1556,10 +1722,10 @@ char* test_block_sparse_tensor_svd()
 		// read dense tensor from disk
 		struct dense_tensor a_dns;
 		const ct_long dim[2] = { 167, 98 };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &a_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &a_dns);
 		char varname[1024];
 		sprintf(varname, "a%i", c);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &a_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -1638,7 +1804,10 @@ char* test_block_sparse_tensor_svd()
 		delete_dense_tensor(&a_dns);
 	}
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1652,13 +1821,20 @@ char* test_block_sparse_tensor_augment_identity_blocks()
 		return "'H5Fopen' in test_block_sparse_tensor_augment_identity_blocks failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 2;
 	const ct_long dims[2] = { 37, 21 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_DOUBLE_REAL, ndim, dims, &t_dns);
-	if (read_hdf5_dataset(file, "t", H5T_NATIVE_DOUBLE, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, ndim, dims, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -1701,8 +1877,8 @@ char* test_block_sparse_tensor_augment_identity_blocks()
 				return "obtaining dimensions of reference tensor failed";
 			}
 			const ct_long dim_ref[2] = { dim_file[0], dim_file[1] };
-			allocate_dense_tensor(CT_DOUBLE_REAL, ndim, dim_ref, &t_ext_ref);
-			if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, t_ext_ref.data) < 0) {
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, ndim, dim_ref, &t_ext_ref);
+			if (read_hdf5_dense_tensor_data(file, varname, &t_ext_ref) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 		}
@@ -1726,6 +1902,10 @@ char* test_block_sparse_tensor_augment_identity_blocks()
 	delete_block_sparse_tensor(&t);
 	delete_dense_tensor(&t_dns);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -1739,13 +1919,20 @@ char* test_block_sparse_tensor_get_entry()
 		return "'H5Fopen' in test_block_sparse_tensor_get_entry failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 4;
 	const ct_long dims[4] = { 7, 6, 13, 4 };
 
 	// read dense tensor from disk
 	struct dense_tensor t_dns;
-	allocate_dense_tensor(CT_SINGLE_REAL, 4, dims, &t_dns);
-	if (read_hdf5_dataset(file, "t", H5T_NATIVE_FLOAT, t_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, 4, dims, &t_dns);
+	if (read_hdf5_dense_tensor_data(file, "t", &t_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -1778,10 +1965,15 @@ char* test_block_sparse_tensor_get_entry()
 
 	// reconstruct dense tensor entry-by-entry
 	struct dense_tensor t_reconstr;
-	allocate_zero_dense_tensor(t.dtype, t.ndim, t.dim_logical, &t_reconstr);
+	allocate_zero_dense_tensor(CT_GPU_CTX_ARG(ctx) t.dtype, t.ndim, t.dim_logical, &t_reconstr);
 	ct_long* index = ct_calloc(t.ndim, sizeof(ct_long));
 	const ct_long nelem = dense_tensor_num_elements(&t_reconstr);
+	#ifndef CT_ENABLE_GPU
 	float* tdata = t_reconstr.data;
+	#else
+	// reconstruct in host memory, and upload afterwards
+	float* tdata = ct_calloc(nelem, sizeof(float));
+	#endif
 	for (ct_long k = 0; k < nelem; k++, next_tensor_index(t_reconstr.ndim, t_reconstr.dim, index))
 	{
 		float* pentry = block_sparse_tensor_get_entry(&acc, index);
@@ -1790,6 +1982,10 @@ char* test_block_sparse_tensor_get_entry()
 		}
 	}
 	ct_free(index);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_tensor_upload(t_reconstr.ctx, t_reconstr.data, nelem * sizeof(float), tdata);
+	ct_free(tdata);
+	#endif
 
 	// compare
 	if (!dense_tensor_allclose(&t_reconstr, &t_dns, 0.)) {
@@ -1806,6 +2002,10 @@ char* test_block_sparse_tensor_get_entry()
 	ct_free(qnums);
 	ct_free(axis_dir);
 	delete_dense_tensor(&t_dns);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	H5Fclose(file);
 

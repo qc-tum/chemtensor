@@ -269,6 +269,13 @@ int dense_tensor_rq(const struct dense_tensor* a, const enum qr_mode mode, struc
 int dense_tensor_rq_fill(const struct dense_tensor* a, const enum qr_mode mode, struct dense_tensor* r, struct dense_tensor* q);
 
 
+// QR and RQ decompositions of matrices in host memory (also used for GPU tensors after downloading the data)
+
+int dense_tensor_qr_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode, const void* a_data, void* q_data, void* r_data);
+
+int dense_tensor_rq_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode, const void* a_data, void* r_data, void* q_data);
+
+
 //________________________________________________________________________________________________________________________
 //
 
@@ -281,6 +288,13 @@ int dense_tensor_eigh(const struct dense_tensor* a, struct dense_tensor* u, stru
 int dense_tensor_eigh_fill(const struct dense_tensor* a, struct dense_tensor* u, struct dense_tensor* lambda);
 
 
+// spectral decomposition of a matrix in host memory (also used for GPU tensors after downloading the data); the entries of 'a_work' are overwritten
+
+int dense_tensor_eigvalsh_host(const enum numeric_type dtype, const ct_long n, void* a_work, void* lambda_data);
+
+int dense_tensor_eigh_host(const enum numeric_type dtype, const ct_long n, void* a_work, void* u_data, void* lambda_data);
+
+
 //________________________________________________________________________________________________________________________
 //
 
@@ -289,6 +303,11 @@ int dense_tensor_eigh_fill(const struct dense_tensor* a, struct dense_tensor* u,
 int dense_tensor_svd(const struct dense_tensor* a, struct dense_tensor* u, struct dense_tensor* s, struct dense_tensor* vh);
 
 int dense_tensor_svd_fill(const struct dense_tensor* a, struct dense_tensor* u, struct dense_tensor* s, struct dense_tensor* vh);
+
+
+// singular value decomposition of a matrix in host memory (also used for GPU tensors after downloading the data)
+
+int dense_tensor_svd_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const void* a_data, void* u_data, void* s_data, void* vh_data);
 
 
 //________________________________________________________________________________________________________________________

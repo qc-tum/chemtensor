@@ -2948,7 +2948,7 @@ int dense_tensor_qr(const struct dense_tensor* restrict a, const enum qr_mode mo
 /// \brief Compute the QR decomposition of the m x n matrix 'a_data' (row-major, in host memory) of numeric data type 'dtype' using LAPACK,
 /// and store the result in 'q_data' (m x l) and 'r_data' (l x n), with l = min(m, n) for the reduced and l = m for the complete QR decomposition.
 ///
-static int dense_tensor_qr_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode,
+int dense_tensor_qr_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode,
 	const void* restrict a_data, void* restrict q_data, void* restrict r_data)
 {
 	const ct_long k = lmin(m, n);
@@ -3430,7 +3430,7 @@ int dense_tensor_rq(const struct dense_tensor* restrict a, const enum qr_mode mo
 /// \brief Compute the RQ decomposition of the m x n matrix 'a_data' (row-major, in host memory) of numeric data type 'dtype' using LAPACK,
 /// and store the result in 'r_data' (m x l) and 'q_data' (l x n), with l = min(m, n) for the reduced and l = n for the complete RQ decomposition.
 ///
-static int dense_tensor_rq_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode,
+int dense_tensor_rq_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode,
 	const void* restrict a_data, void* restrict r_data, void* restrict q_data)
 {
 	const ct_long k = lmin(m, n);
@@ -3918,7 +3918,7 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 /// \brief Compute the real eigenvalues 'lambda_data' (vector of length n, in host memory) of the real symmetric or complex Hermitian
 /// n x n matrix 'a_work' (in host memory) of numeric data type 'dtype' using LAPACK. The entries of 'a_work' are overwritten.
 ///
-static int dense_tensor_eigvalsh_host(const enum numeric_type dtype, const ct_long n, void* restrict a_work, void* restrict lambda_data)
+int dense_tensor_eigvalsh_host(const enum numeric_type dtype, const ct_long n, void* restrict a_work, void* restrict lambda_data)
 {
 	// row-major vs. column-major order not relevant here since eigenvalues are invariant under transposition
 
@@ -4130,7 +4130,7 @@ int dense_tensor_eigh(const struct dense_tensor* restrict a, struct dense_tensor
 /// in host memory) of the real symmetric or complex Hermitian n x n matrix 'a_work' (in host memory) of numeric data type 'dtype'
 /// using LAPACK. The entries of 'a_work' are overwritten.
 ///
-static int dense_tensor_eigh_host(const enum numeric_type dtype, const ct_long n, void* restrict a_work, void* restrict u_data, void* restrict lambda_data)
+int dense_tensor_eigh_host(const enum numeric_type dtype, const ct_long n, void* restrict a_work, void* restrict u_data, void* restrict lambda_data)
 {
 	switch (dtype)
 	{
@@ -4441,7 +4441,7 @@ int dense_tensor_svd(const struct dense_tensor* restrict a, struct dense_tensor*
 /// with k = min(m, n), all in host memory. The output buffer 'u_data' (for m >= n) or 'vh_data' (for m < n) serves as working matrix;
 /// 'a_data' may refer to this buffer, in which case its entries are overwritten and no copy of 'a' is required.
 ///
-static int dense_tensor_svd_host(const enum numeric_type dtype, const ct_long m, const ct_long n,
+int dense_tensor_svd_host(const enum numeric_type dtype, const ct_long m, const ct_long n,
 	const void* a_data, void* u_data, void* restrict s_data, void* vh_data)
 {
 	const ct_long k = lmin(m, n);
