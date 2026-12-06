@@ -62,10 +62,10 @@ void create_dummy_operator_block_right(const struct block_sparse_tensor* restric
 		a->axis_qnums_logical[2], w->axis_qnums_logical[3], b->axis_qnums_logical[2],
 	};
 	struct block_sparse_tensor s;
-	allocate_block_sparse_tensor(dtype, 6, dim, w->symm, axis_dir, qnums, &s);
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(a->ctx) dtype, 6, dim, w->symm, axis_dir, qnums, &s);
 	assert(s.nelem == 1);
 	assert(s.nblocks == 1);
-	memcpy(s.data, numeric_one(dtype), sizeof_numeric_type(dtype));
+	block_sparse_tensor_copy_from_host(numeric_one(dtype), &s);
 	struct block_sparse_tensor t;
 	block_sparse_tensor_flatten_axes(&s, 4, TENSOR_AXIS_IN, &t);
 	delete_block_sparse_tensor(&s);
@@ -115,10 +115,10 @@ static void create_dummy_operator_block_right_reduced(const struct block_sparse_
 		a->axis_qnums_logical[2], w->axis_qnums_logical[3],
 	};
 	struct block_sparse_tensor t;
-	allocate_block_sparse_tensor(dtype, 4, dim, w->symm, axis_dir, qnums, &t);
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(a->ctx) dtype, 4, dim, w->symm, axis_dir, qnums, &t);
 	assert(t.nelem == 1);
 	assert(t.nblocks == 1);
-	memcpy(t.data, numeric_one(dtype), sizeof_numeric_type(dtype));
+	block_sparse_tensor_copy_from_host(numeric_one(dtype), &t);
 	block_sparse_tensor_flatten_axes(&t, 2, TENSOR_AXIS_IN, r);
 	delete_block_sparse_tensor(&t);
 }
@@ -179,10 +179,10 @@ void create_dummy_operator_block_left(const struct block_sparse_tensor* restrict
 		a->axis_qnums_logical[0], w->axis_qnums_logical[0], b->axis_qnums_logical[0],
 	};
 	struct block_sparse_tensor s;
-	allocate_block_sparse_tensor(dtype, 6, dim, w->symm, axis_dir, qnums, &s);
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(a->ctx) dtype, 6, dim, w->symm, axis_dir, qnums, &s);
 	assert(s.nelem == 1);
 	assert(s.nblocks == 1);
-	memcpy(s.data, numeric_one(dtype), sizeof_numeric_type(dtype));
+	block_sparse_tensor_copy_from_host(numeric_one(dtype), &s);
 	struct block_sparse_tensor t;
 	block_sparse_tensor_flatten_axes(&s, 0, TENSOR_AXIS_OUT, &t);
 	delete_block_sparse_tensor(&s);
@@ -234,10 +234,10 @@ static void create_dummy_reduced_operator_block_left(const struct block_sparse_t
 		w->axis_qnums_logical[0], a->axis_qnums_logical[0],
 	};
 	struct block_sparse_tensor t;
-	allocate_block_sparse_tensor(dtype, 4, dim, w->symm, axis_dir, qnums, &t);
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(a->ctx) dtype, 4, dim, w->symm, axis_dir, qnums, &t);
 	assert(t.nelem == 1);
 	assert(t.nblocks == 1);
-	memcpy(t.data, numeric_one(dtype), sizeof_numeric_type(dtype));
+	block_sparse_tensor_copy_from_host(numeric_one(dtype), &t);
 	block_sparse_tensor_flatten_axes(&t, 0, TENSOR_AXIS_OUT, l);
 	delete_block_sparse_tensor(&t);
 }
@@ -528,8 +528,6 @@ void mpo_inner_product(const struct mps* chi, const struct mpo* op, const struct
 	assert( op->a[nsites - 1].dim_logical[3] == 1);
 	assert(psi->a[nsites - 1].dim_logical[2] == 1);
 
-	const enum numeric_type dtype = psi->a[0].dtype;
-
 	// initialize 'r'
 	struct block_sparse_tensor r;
 	create_dummy_operator_block_right(&psi->a[nsites - 1], &chi->a[nsites - 1], &op->a[nsites - 1], &r);
@@ -556,7 +554,7 @@ void mpo_inner_product(const struct mps* chi, const struct mpo* op, const struct
 	assert(r.dim_logical[0] == 1 && r.dim_logical[1] == 1);
 	assert(r.nelem == 1);
 	assert(r.nblocks == 1);
-	memcpy(ret, r.data, sizeof_numeric_type(dtype));
+	block_sparse_tensor_copy_to_host(&r, ret);
 	delete_block_sparse_tensor(&r);
 }
 
@@ -612,14 +610,15 @@ void apply_local_hamiltonian(const struct block_sparse_tensor* restrict a, const
 	delete_block_sparse_tensor(&s);
 	assert(t.ndim == 5);
 
-	// make the right outer virtual bond the leading dimension
+	// make the right outer virtual bond the leading dimension,
+	// assuming that it is a "dummy" bond with dimension 1
+	assert(t.dim_logical[4] == 1);
 	const int perm[5] = { 4, 0, 1, 2, 3 };
-	block_sparse_tensor_transpose(perm, &t, &s);
-	delete_block_sparse_tensor(&t);
+	block_sparse_tensor_dummy_transpose(perm, &t);
 
 	// multiply with 'l' tensor
-	block_sparse_tensor_dot(l, TENSOR_AXIS_RANGE_LEADING, &s, TENSOR_AXIS_RANGE_LEADING, 3, b);
-	delete_block_sparse_tensor(&s);
+	block_sparse_tensor_dot(l, TENSOR_AXIS_RANGE_LEADING, &t, TENSOR_AXIS_RANGE_LEADING, 3, b);
+	delete_block_sparse_tensor(&t);
 }
 
 
@@ -725,14 +724,14 @@ void apply_local_bond_contraction(const struct block_sparse_tensor* restrict c,
 	assert(r->ndim == 4);
 
 	// multiply 'c' with 'r' tensor
-	struct block_sparse_tensor s;
-	block_sparse_tensor_dot(c, TENSOR_AXIS_RANGE_TRAILING, r, TENSOR_AXIS_RANGE_LEADING, 1, &s);
-
-	// make the right outer virtual bond the leading dimension
 	struct block_sparse_tensor t;
+	block_sparse_tensor_dot(c, TENSOR_AXIS_RANGE_TRAILING, r, TENSOR_AXIS_RANGE_LEADING, 1, &t);
+
+	// make the right outer virtual bond the leading dimension,
+	// assuming that it is a "dummy" bond with dimension 1
+	assert(t.dim_logical[3] == 1);
 	const int perm[4] = { 3, 0, 1, 2 };
-	block_sparse_tensor_transpose(perm, &s, &t);
-	delete_block_sparse_tensor(&s);
+	block_sparse_tensor_dummy_transpose(perm, &t);
 
 	// multiply with 'l' tensor
 	block_sparse_tensor_dot(l, TENSOR_AXIS_RANGE_LEADING, &t, TENSOR_AXIS_RANGE_LEADING, 3, b);

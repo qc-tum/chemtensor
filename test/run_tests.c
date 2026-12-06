@@ -45,6 +45,7 @@ char* test_block_sparse_tensor_norm2();
 char* test_block_sparse_tensor_invert_axis_quantum_numbers();
 char* test_block_sparse_tensor_transpose();
 char* test_block_sparse_tensor_conjugate_transpose();
+char* test_block_sparse_tensor_dummy_transpose();
 char* test_block_sparse_tensor_reshape();
 char* test_block_sparse_tensor_matricize_axis();
 char* test_block_sparse_tensor_slice();
@@ -212,6 +213,7 @@ int main()
 		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_invert_axis_quantum_numbers),
 		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_transpose),
 		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_conjugate_transpose),
+		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_dummy_transpose),
 		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_reshape),
 		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_matricize_axis),
 		TEST_FUNCTION_ENTRY(test_block_sparse_tensor_slice),

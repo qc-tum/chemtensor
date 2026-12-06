@@ -12,7 +12,7 @@
 ///
 /// \brief Allocate memory for a tree tensor network state. 'dim_bonds' and 'qbonds' are indexed by site index tuples (i, j) with i < j.
 ///
-void allocate_ttns(const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long* d, const enum abelian_symmetry symm, const qnumber** qsite, const qnumber qnum_sector, const ct_long* dim_bonds, const qnumber** qbonds, struct ttns* ttns)
+void allocate_ttns(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long* d, const enum abelian_symmetry symm, const qnumber** qsite, const qnumber qnum_sector, const ct_long* dim_bonds, const qnumber** qbonds, struct ttns* ttns)
 {
 	assert(nsites_physical >= 1);
 	assert(nsites_physical <= topology->num_nodes);
@@ -100,7 +100,7 @@ void allocate_ttns(const enum numeric_type dtype, const int nsites_physical, con
 			axis_dir[ndim - 1] = TENSOR_AXIS_IN;
 		}
 
-		allocate_block_sparse_tensor(dtype, ndim, dim, symm, axis_dir, qnums, &ttns->a[l]);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) dtype, ndim, dim, symm, axis_dir, qnums, &ttns->a[l]);
 
 		ct_free(qnums);
 		ct_free(axis_dir);
@@ -170,7 +170,7 @@ static inline int edge_to_bond_index(const int nsites, const int i, const int j)
 ///
 /// \brief Construct a tree tensor network state with random normal tensor entries, given a maximum virtual bond dimension.
 ///
-void construct_random_ttns(const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long* d, const enum abelian_symmetry symm, const qnumber** qsite, const qnumber qnum_sector, const ct_long max_vdim, struct rng_state* rng_state, struct ttns* ttns)
+void construct_random_ttns(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long* d, const enum abelian_symmetry symm, const qnumber** qsite, const qnumber qnum_sector, const ct_long max_vdim, struct rng_state* rng_state, struct ttns* ttns)
 {
 	assert(nsites_physical >= 1);
 	assert(nsites_physical <= topology->num_nodes);
@@ -266,7 +266,7 @@ void construct_random_ttns(const enum numeric_type dtype, const int nsites_physi
 
 	ct_free(sd);
 
-	allocate_ttns(dtype, nsites_physical, topology, d, symm, qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, ttns);
+	allocate_ttns(CT_GPU_CTX_ARG(ctx) dtype, nsites_physical, topology, d, symm, qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, ttns);
 
 	for (int l = 0; l < nsites * nsites; l++) {
 		if (qbonds[l] != NULL) {
@@ -318,6 +318,14 @@ bool ttns_is_consistent(const struct ttns* ttns)
 	// verify tree topology
 	if (!abstract_graph_is_connected_tree(&ttns->topology)) {
 		return false;
+	}
+
+	// individual tensors must be internally consistent
+	for (int l = 0; l < nsites; l++)
+	{
+		if (!block_sparse_tensor_is_consistent(&ttns->a[l])) {
+			return false;
+		}
 	}
 
 	struct ttns_tensor_axis_desc** axis_desc = ct_malloc(nsites * sizeof(struct ttns_tensor_axis_desc*));
@@ -585,7 +593,7 @@ void ttns_vdot(const struct ttns* chi, const struct ttns* psi, void* ret)
 	assert(inner_bonds[i_root].nelem == 1);
 	assert(inner_bonds[i_root].nblocks == 1);
 	// copy scalar entry
-	memcpy(ret, inner_bonds[i_root].data, sizeof_numeric_type(inner_bonds[i_root].dtype));
+	block_sparse_tensor_copy_to_host(&inner_bonds[i_root], ret);
 
 	for (int l = 0; l < nsites; l++) {
 		delete_block_sparse_tensor(&inner_bonds[l]);

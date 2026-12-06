@@ -1,7 +1,7 @@
-/// \file test_util.c
-/// \brief Utility functions shared by the unit tests.
+/// \file hdf5_tensor_util.c
+/// \brief Utility functions for reading tensors from HDF5 files.
 
-#include "test_util.h"
+#include "hdf5_tensor_util.h"
 #include "aligned_memory.h"
 
 
@@ -43,10 +43,9 @@ herr_t read_hdf5_dense_tensor_data(const hid_t file, const char* name, struct de
 	#ifndef CT_ENABLE_GPU
 	herr_t status = read_hdf5_dataset(file, name, mem_type, t->data);
 	#else
-	const ct_long num_bytes = nelem * sizeof_numeric_type(t->dtype);
-	void* host_data = ct_malloc(num_bytes);
+	void* host_data = ct_malloc(nelem * sizeof_numeric_type(t->dtype));
 	herr_t status = read_hdf5_dataset(file, name, mem_type, host_data);
-	if (status >= 0 && mojo_gpu_tensor_upload(t->ctx, t->data, num_bytes, host_data) != 0) {
+	if (status >= 0 && dense_tensor_copy_from_host(host_data, t) < 0) {
 		status = -1;
 	}
 	ct_free(host_data);
@@ -61,22 +60,21 @@ herr_t read_hdf5_dense_tensor_data(const hid_t file, const char* name, struct de
 }
 
 
-#ifdef CT_ENABLE_GPU
-
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Download the entries of the dense tensor 't' from GPU memory into a newly allocated host memory buffer.
-/// Returns NULL on failure.
+/// \brief Read the entries of the (already allocated) block-sparse tensor 'a' from the HDF5 dataset 'name' (stored as dense tensor).
 ///
-void* dense_tensor_copy_data_to_host(const struct dense_tensor* t)
+herr_t read_hdf5_block_sparse_tensor_data(const hid_t file, const char* name, struct block_sparse_tensor* a)
 {
-	const ct_long num_bytes = dense_tensor_num_elements(t) * sizeof_numeric_type(t->dtype);
-	void* host_data = ct_malloc(num_bytes);
-	if (mojo_gpu_tensor_download(t->ctx, t->data, num_bytes, host_data) != 0) {
-		ct_free(host_data);
-		return NULL;
+	struct dense_tensor a_dns;
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, a->ndim, a->dim_logical, &a_dns);
+	if (read_hdf5_dense_tensor_data(file, name, &a_dns) < 0)
+	{
+		delete_dense_tensor(&a_dns);
+		return -1;
 	}
-	return host_data;
-}
+	dense_to_block_sparse_tensor_entries(&a_dns, a);
+	delete_dense_tensor(&a_dns);
 
-#endif
+	return 0;
+}

@@ -1,10 +1,18 @@
 #include "thc.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_apply_thc_spin_molecular_hamiltonian()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_apply_thc_spin_molecular_hamiltonian.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_apply_thc_spin_molecular_hamiltonian failed";
@@ -18,20 +26,20 @@ char* test_apply_thc_spin_molecular_hamiltonian()
 	// read coefficient matrices from disk
 	struct dense_tensor tkin;
 	const ct_long dim_tkin[2] = { nsites, nsites };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim_tkin, &tkin);
-	if (read_hdf5_dataset(file, "tkin", H5T_NATIVE_DOUBLE, tkin.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim_tkin, &tkin);
+	if (read_hdf5_dense_tensor_data(file, "tkin", &tkin) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor thc_kernel;
 	const ct_long dim_thc_kernel[2] = { thc_rank, thc_rank };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim_thc_kernel, &thc_kernel);
-	if (read_hdf5_dataset(file, "thc_kernel", H5T_NATIVE_DOUBLE, thc_kernel.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim_thc_kernel, &thc_kernel);
+	if (read_hdf5_dense_tensor_data(file, "thc_kernel", &thc_kernel) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor thc_transform;
 	const ct_long dim_thc_transform[2] = { nsites, thc_rank };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim_thc_transform, &thc_transform);
-	if (read_hdf5_dataset(file, "thc_transform", H5T_NATIVE_DOUBLE, thc_transform.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim_thc_transform, &thc_transform);
+	if (read_hdf5_dense_tensor_data(file, "thc_transform", &thc_transform) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -67,23 +75,16 @@ char* test_apply_thc_spin_molecular_hamiltonian()
 	}
 
 	struct mps psi;
-	allocate_mps(CT_DOUBLE_REAL, nsites, 4, ABELIAN_SYMMETRY_U1_U1, qsite, psi_dim_bonds, (const qnumber**)psi_qbonds, &psi);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, nsites, 4, ABELIAN_SYMMETRY_U1_U1, qsite, psi_dim_bonds, (const qnumber**)psi_qbonds, &psi);
 
 	// read MPS tensors from disk
 	for (int i = 0; i < nsites; i++)
 	{
-		// read dense tensors from disk
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(psi.a[i].dtype, psi.a[i].ndim, psi.a[i].dim_logical, &a_dns);
 		char varname[1024];
 		sprintf(varname, "psi_a%i", i);
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, a_dns.data) < 0) {
+		if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
 			return "reading tensor entries from disk failed";
 		}
-
-		dense_to_block_sparse_tensor_entries(&a_dns, &psi.a[i]);
-
-		delete_dense_tensor(&a_dns);
 	}
 
 	if (!mps_is_consistent(&psi)) {
@@ -94,9 +95,9 @@ char* test_apply_thc_spin_molecular_hamiltonian()
 	// include dummy virtual bond dimensions
 	const ct_long dim_h_psi_ref[3] = { 1, ipow(4, nsites), 1 };
 	struct dense_tensor h_psi_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 3, dim_h_psi_ref, &h_psi_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 3, dim_h_psi_ref, &h_psi_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "h_psi", H5T_NATIVE_DOUBLE, h_psi_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "h_psi", &h_psi_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -134,12 +135,23 @@ char* test_apply_thc_spin_molecular_hamiltonian()
 
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_thc_spin_molecular_hamiltonian_to_matrix()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_thc_spin_molecular_hamiltonian_to_matrix.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_thc_spin_molecular_hamiltonian_to_matrix failed";
@@ -153,20 +165,20 @@ char* test_thc_spin_molecular_hamiltonian_to_matrix()
 	// read coefficient matrices from disk
 	struct dense_tensor tkin;
 	const ct_long dim_tkin[2] = { nsites, nsites };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim_tkin, &tkin);
-	if (read_hdf5_dataset(file, "tkin", H5T_NATIVE_DOUBLE, tkin.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim_tkin, &tkin);
+	if (read_hdf5_dense_tensor_data(file, "tkin", &tkin) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor thc_kernel;
 	const ct_long dim_thc_kernel[2] = { thc_rank, thc_rank };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim_thc_kernel, &thc_kernel);
-	if (read_hdf5_dataset(file, "thc_kernel", H5T_NATIVE_DOUBLE, thc_kernel.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim_thc_kernel, &thc_kernel);
+	if (read_hdf5_dense_tensor_data(file, "thc_kernel", &thc_kernel) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	struct dense_tensor thc_transform;
 	const ct_long dim_thc_transform[2] = { nsites, thc_rank };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim_thc_transform, &thc_transform);
-	if (read_hdf5_dataset(file, "thc_transform", H5T_NATIVE_DOUBLE, thc_transform.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim_thc_transform, &thc_transform);
+	if (read_hdf5_dense_tensor_data(file, "thc_transform", &thc_transform) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -190,9 +202,9 @@ char* test_thc_spin_molecular_hamiltonian_to_matrix()
 	// include dummy virtual bond dimensions
 	const ct_long dim_ref[4] = { 1, dim_ref_hsize[0], dim_ref_hsize[1], 1 };
 	struct dense_tensor hmat_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &hmat_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &hmat_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "hmat", H5T_NATIVE_DOUBLE, hmat_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "hmat", &hmat_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -209,6 +221,10 @@ char* test_thc_spin_molecular_hamiltonian_to_matrix()
 	delete_dense_tensor(&tkin);
 
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

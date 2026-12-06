@@ -52,11 +52,11 @@ struct ttno
 
 // allocation and construction
 
-void allocate_ttno(const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct ttno* ttno);
+void allocate_ttno(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct ttno* ttno);
 
 void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno);
 
-void construct_random_ttno(const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long max_vdim, struct rng_state* rng_state, struct ttno* ttno);
+void construct_random_ttno(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long max_vdim, struct rng_state* rng_state, struct ttno* ttno);
 
 void delete_ttno(struct ttno* ttno);
 

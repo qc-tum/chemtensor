@@ -31,7 +31,19 @@ int main()
 	ct_verbosity = CT_VERBOSITY_BASIC;
 
 	logprint(ct_logo);
-	logprint("Git version: %s\n\n", CT_GIT_VERSION);
+	logprint("Git version: %s\n", CT_GIT_VERSION);
+
+	#ifdef CT_ENABLE_GPU
+	// GPU device context
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		logerror("creating GPU context failed\n");
+		return -1;
+	}
+	logprint("GPU support enabled\n");
+	#endif
+
+	logprint("\n");
 
 	// number of spin-endowed lattice sites (local dimension is 4)
 	const int nsites = 6;
@@ -50,7 +62,7 @@ int main()
 	struct dense_tensor hmat;
 	{
 		struct mpo_assembly assembly;
-		construct_fermi_hubbard_1d_mpo_assembly(nsites, t, u, mu, &assembly);
+		construct_fermi_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, t, u, mu, &assembly);
 		mpo_from_assembly(&assembly, &hamiltonian);
 		delete_mpo_assembly(&assembly);
 
@@ -94,7 +106,7 @@ int main()
 		// maximum allowed MPS bond dimension
 		const ct_long max_vdim = 12;
 
-		construct_random_mps(hamiltonian.a[0].dtype, hamiltonian.nsites, hamiltonian.d, hamiltonian.symm, hamiltonian.qsite, qnum_sector, max_vdim, &rng_state, &psi);
+		construct_random_mps(CT_GPU_CTX_ARG(ctx) hamiltonian.a[0].dtype, hamiltonian.nsites, hamiltonian.d, hamiltonian.symm, hamiltonian.qsite, qnum_sector, max_vdim, &rng_state, &psi);
 		// scale tensor entries to obtain an approximately normalized state
 		for (int i = 0; i < psi.nsites; i++)
 		{
@@ -176,29 +188,52 @@ int main()
 	assert(v.dtype == CT_DOUBLE_REAL);
 	assert(lambda.dtype == CT_DOUBLE_REAL);
 
+	// entries of the dense tensors in host memory (downloaded from GPU memory if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
+	const double*   v_data            = v.data;
+	const double*   lambda_data       = lambda.data;
+	const dcomplex* psi_vec_init_data = psi_vec_init.data;
+	const dcomplex* psi_vec_t_data    = psi_vec_t.data;
+	#else
+	double*   v_data            = ct_malloc(dim_fock * dim_fock * sizeof(double));
+	double*   lambda_data       = ct_malloc(dim_fock * sizeof(double));
+	dcomplex* psi_vec_init_data = ct_malloc(dim_fock * sizeof(dcomplex));
+	dcomplex* psi_vec_t_data    = ct_malloc(dim_fock * sizeof(dcomplex));
+	dense_tensor_copy_to_host(&v,            v_data);
+	dense_tensor_copy_to_host(&lambda,       lambda_data);
+	dense_tensor_copy_to_host(&psi_vec_init, psi_vec_init_data);
+	dense_tensor_copy_to_host(&psi_vec_t,    psi_vec_t_data);
+	#endif
+
 	// evaluate \psi(t) = v exp(-t lambda) v^\dagger \psi_init
 	dcomplex* psi_vec_ref = ct_malloc(dim_fock * sizeof(dcomplex));
 	{
 		// since 'v' is real, apply it separately to the real and imaginary parts of 'psi_vec_init',
 		// interpreting the complex vector as real array with interleaved real and imaginary parts (stride 2)
 		dcomplex* y = ct_malloc(dim_fock * sizeof(dcomplex));
-		cblas_dgemv(CblasRowMajor, CblasTrans, dim_fock, dim_fock, 1.0, v.data, dim_fock, (const double*)psi_vec_init.data,     2, 0.0, (double*)y,     2);
-		cblas_dgemv(CblasRowMajor, CblasTrans, dim_fock, dim_fock, 1.0, v.data, dim_fock, (const double*)psi_vec_init.data + 1, 2, 0.0, (double*)y + 1, 2);
+		cblas_dgemv(CblasRowMajor, CblasTrans, dim_fock, dim_fock, 1.0, v_data, dim_fock, (const double*)psi_vec_init_data,     2, 0.0, (double*)y,     2);
+		cblas_dgemv(CblasRowMajor, CblasTrans, dim_fock, dim_fock, 1.0, v_data, dim_fock, (const double*)psi_vec_init_data + 1, 2, 0.0, (double*)y + 1, 2);
 		const dcomplex t_evolve = num_steps * dt;
 		for (ct_long i = 0; i < dim_fock; i++)
 		{
-			y[i] *= cexp(-t_evolve * ((double*)lambda.data)[i]);
+			y[i] *= cexp(-t_evolve * lambda_data[i]);
 		}
-		cblas_dgemv(CblasRowMajor, CblasNoTrans, dim_fock, dim_fock, 1.0, v.data, dim_fock, (const double*)y,     2, 0.0, (double*)psi_vec_ref,     2);
-		cblas_dgemv(CblasRowMajor, CblasNoTrans, dim_fock, dim_fock, 1.0, v.data, dim_fock, (const double*)y + 1, 2, 0.0, (double*)psi_vec_ref + 1, 2);
+		cblas_dgemv(CblasRowMajor, CblasNoTrans, dim_fock, dim_fock, 1.0, v_data, dim_fock, (const double*)y,     2, 0.0, (double*)psi_vec_ref,     2);
+		cblas_dgemv(CblasRowMajor, CblasNoTrans, dim_fock, dim_fock, 1.0, v_data, dim_fock, (const double*)y + 1, 2, 0.0, (double*)psi_vec_ref + 1, 2);
 		ct_free(y);
 	}
 
 	// compare
-	const double err = uniform_distance(psi_vec_t.dtype, dim_fock, psi_vec_t.data, psi_vec_ref);
+	const double err = uniform_distance(psi_vec_t.dtype, dim_fock, psi_vec_t_data, psi_vec_ref);
 	logprint("infinity norm distance to reference time-evolved state: %g\n", err);
 
 	ct_free(psi_vec_ref);
+	#ifdef CT_ENABLE_GPU
+	ct_free(psi_vec_t_data);
+	ct_free(psi_vec_init_data);
+	ct_free(lambda_data);
+	ct_free(v_data);
+	#endif
 	delete_dense_tensor(&lambda);
 	delete_dense_tensor(&v);
 	delete_dense_tensor(&psi_vec_init);
@@ -206,6 +241,10 @@ int main()
 	delete_dense_tensor(&hmat);
 	delete_mps(&psi);
 	delete_mpo(&hamiltonian);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	if (fd_log != NULL)
 	{

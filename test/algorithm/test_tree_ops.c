@@ -9,6 +9,13 @@
 
 char* test_ttno_inner_product()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// local physical dimension, symmetry and quantum numbers
 	const ct_long d = 2;
 	const enum abelian_symmetry symm = ABELIAN_SYMMETRY_U1;
@@ -68,8 +75,8 @@ char* test_ttno_inner_product()
 	// using uniform local dimensions and quantum numbers in accordance with the TTNO
 	const ct_long d_list[10] = { d, d, d, d, d, d, d, 1, 1, 1, };
 	const qnumber* qsite_list[10] = { qsite, qsite, qsite, qsite, qsite, qsite, qsite, qzero, qzero, qzero, };
-	construct_random_ttns(CT_DOUBLE_COMPLEX, nsites_physical, &topology, d_list, symm, qsite_list, qnum_sector, 13, &rng_state, &chi);
-	construct_random_ttns(CT_DOUBLE_COMPLEX, nsites_physical, &topology, d_list, symm, qsite_list, qnum_sector, 17, &rng_state, &psi);
+	construct_random_ttns(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites_physical, &topology, d_list, symm, qsite_list, qnum_sector, 13, &rng_state, &chi);
+	construct_random_ttns(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites_physical, &topology, d_list, symm, qsite_list, qnum_sector, 17, &rng_state, &psi);
 
 	if (!ttns_is_consistent(&chi) || !ttns_is_consistent(&psi)) {
 		return "internal TTNS consistency check failed";
@@ -79,7 +86,7 @@ char* test_ttno_inner_product()
 	}
 
 	struct ttno op;
-	construct_random_ttno(CT_DOUBLE_COMPLEX, nsites_physical, &topology, d, symm, qsite, 22, &rng_state, &op);
+	construct_random_ttno(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites_physical, &topology, d, symm, qsite, 22, &rng_state, &op);
 	if (!ttno_is_consistent(&op)) {
 		return "internal TTNO consistency check failed";
 	}
@@ -132,7 +139,7 @@ char* test_ttno_inner_product()
 		assert(t_vdot_ref.nelem == 1);
 		assert(t_vdot_ref.nblocks == 1);
 
-		s_ref = *((dcomplex*)t_vdot_ref.data);
+		block_sparse_tensor_copy_to_host(&t_vdot_ref, &s_ref);
 
 		delete_block_sparse_tensor(&t_vdot_ref);
 		delete_block_sparse_tensor(&chi_vec_conj);
@@ -151,6 +158,10 @@ char* test_ttno_inner_product()
 	delete_ttno(&op);
 	delete_ttns(&psi);
 	delete_ttns(&chi);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

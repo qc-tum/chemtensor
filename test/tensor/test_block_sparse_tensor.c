@@ -2,7 +2,7 @@
 #include "block_sparse_tensor.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
-#include "../test_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -54,10 +54,16 @@ char* test_block_sparse_tensor_copy()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// copy the block-sparse tensor
 	struct block_sparse_tensor t2;
 	copy_block_sparse_tensor(&t, &t2);
+	if (!block_sparse_tensor_is_consistent(&t2)) {
+		return "internal consistency check of the copied block-sparse tensor failed";
+	}
 
 	// compare
 	if (!block_sparse_tensor_allclose(&t2, &t, 0.)) {
@@ -131,6 +137,9 @@ char* test_block_sparse_tensor_get_block()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	const ct_long max_nblocks = integer_product(t.dim_sorted, t.ndim);
 	ct_long* index_block = ct_calloc(t.ndim, sizeof(ct_long));
@@ -233,10 +242,16 @@ char* test_block_sparse_tensor_cyclic_partial_trace()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// compute cyclic partial trace
 	struct block_sparse_tensor t_tr;
 	block_sparse_tensor_cyclic_partial_trace(&t, ndim_trace, &t_tr);
+	if (!block_sparse_tensor_is_consistent(&t_tr)) {
+		return "internal consistency check of the block-sparse tensor after the cyclic partial trace failed";
+	}
 
 	// read reference dense tensor from disk
 	struct dense_tensor t_tr_ref_dns;
@@ -323,6 +338,9 @@ char* test_block_sparse_tensor_norm2()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	double nrm = block_sparse_tensor_norm2(&t);
 
@@ -414,6 +432,9 @@ char* test_block_sparse_tensor_invert_axis_quantum_numbers()
 		// convert dense to block-sparse tensor
 		struct block_sparse_tensor t;
 		dense_to_block_sparse_tensor(&t_dns, symm[is], axis_dir, (const qnumber**)qnums, &t);
+		if (!block_sparse_tensor_is_consistent(&t)) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		struct block_sparse_tensor t_orig;
 		copy_block_sparse_tensor(&t, &t_orig);
@@ -421,6 +442,9 @@ char* test_block_sparse_tensor_invert_axis_quantum_numbers()
 		for (int i_ax = 0; i_ax < t.ndim; i_ax++)
 		{
 			block_sparse_tensor_invert_axis_quantum_numbers(&t, i_ax);
+			if (!block_sparse_tensor_is_consistent(&t)) {
+				return "internal consistency check of the block-sparse tensor after inverting axis quantum numbers failed";
+			}
 
 			// dense tensor form must remain unchanged
 			if (!dense_block_sparse_tensor_allclose(&t_dns, &t, 0.)) {
@@ -429,6 +453,9 @@ char* test_block_sparse_tensor_invert_axis_quantum_numbers()
 
 			// invert again
 			block_sparse_tensor_invert_axis_quantum_numbers(&t, i_ax);
+			if (!block_sparse_tensor_is_consistent(&t)) {
+				return "internal consistency check of the block-sparse tensor after inverting axis quantum numbers twice failed";
+			}
 
 			if (!block_sparse_tensor_allclose(&t, &t_orig, 0.)) {
 				return "block-sparse tensor after inverting axis quantum numbers twice is not equal to original tensor";
@@ -513,11 +540,17 @@ char* test_block_sparse_tensor_transpose()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// transpose the block-sparse tensor
 	const int perm[4] = { 1, 3, 2, 0 };
 	struct block_sparse_tensor t_tp;
 	block_sparse_tensor_transpose(perm, &t, &t_tp);
+	if (!block_sparse_tensor_is_consistent(&t_tp)) {
+		return "internal consistency check of the transposed block-sparse tensor failed";
+	}
 
 	// compare
 	if (!dense_block_sparse_tensor_allclose(&t_tp_ref, &t_tp, 0.)) {
@@ -556,7 +589,7 @@ char* test_block_sparse_tensor_conjugate_transpose()
 	#endif
 
 	struct rng_state rng_state;
-	seed_rng_state(29, &rng_state);
+	seed_rng_state(25, &rng_state);
 
 	// dimensions, axis directions and quantum numbers, yielding blocks of various sizes
 	const ct_long dim[4] = { 7, 5, 6, 9 };
@@ -579,6 +612,9 @@ char* test_block_sparse_tensor_conjugate_transpose()
 		// construct a random block-sparse tensor 't'
 		struct block_sparse_tensor t;
 		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) idtype, 4, dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &t);
+		if (!block_sparse_tensor_is_consistent(&t)) {
+			return "internal consistency check of the allocated block-sparse tensor failed";
+		}
 		block_sparse_tensor_fill_random_normal(numeric_one(t.dtype), numeric_zero(t.dtype), &rng_state, &t);
 
 		for (int p = 0; p < (int)ARRLEN(perms); p++)
@@ -586,6 +622,9 @@ char* test_block_sparse_tensor_conjugate_transpose()
 			// fused conjugate transposition
 			struct block_sparse_tensor r;
 			block_sparse_tensor_conjugate_transpose(perms[p], &t, &r);
+			if (!block_sparse_tensor_is_consistent(&r)) {
+				return "internal consistency check of the conjugate-transposed block-sparse tensor failed";
+			}
 
 			// reference calculation: transposition followed by conjugation
 			struct block_sparse_tensor r_ref;
@@ -606,10 +645,16 @@ char* test_block_sparse_tensor_conjugate_transpose()
 		// special case: tensor of degree zero
 		struct block_sparse_tensor s;
 		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) idtype, 0, NULL, ABELIAN_SYMMETRY_U1, NULL, NULL, &s);
+		if (!block_sparse_tensor_is_consistent(&s)) {
+			return "internal consistency check of the allocated degree-0 block-sparse tensor failed";
+		}
 		block_sparse_tensor_fill_random_normal(numeric_one(s.dtype), numeric_zero(s.dtype), &rng_state, &s);
 
 		struct block_sparse_tensor r;
 		block_sparse_tensor_conjugate_transpose(NULL, &s, &r);
+		if (!block_sparse_tensor_is_consistent(&r)) {
+			return "internal consistency check of the conjugate-transposed degree-0 block-sparse tensor failed";
+		}
 
 		struct block_sparse_tensor r_ref;
 		block_sparse_tensor_transpose(NULL, &s, &r_ref);
@@ -623,6 +668,78 @@ char* test_block_sparse_tensor_conjugate_transpose()
 		delete_block_sparse_tensor(&r);
 		delete_block_sparse_tensor(&s);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
+	return 0;
+}
+
+
+char* test_block_sparse_tensor_dummy_transpose()
+{
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
+	struct rng_state rng_state;
+	seed_rng_state(26, &rng_state);
+
+	// create a random block-sparse tensor
+
+	// dimensions, axis directions and quantum numbers
+	const ct_long dim[7] = { 7, 1, 8, 5, 1, 6, 1 };
+	const enum tensor_axis_direction axis_dir[7] = {
+		TENSOR_AXIS_IN,
+		TENSOR_AXIS_OUT,
+		TENSOR_AXIS_OUT,
+		TENSOR_AXIS_IN,
+		TENSOR_AXIS_OUT,
+		TENSOR_AXIS_IN,
+		TENSOR_AXIS_IN,
+	};
+	const qnumber qnums0[7] = {  0, -1,  2,  1,  1,  0, -1 };
+	const qnumber qnums1[1] = {  1 };
+	const qnumber qnums2[8] = { -2,  1,  0, -1,  0,  0,  1,  2 };
+	const qnumber qnums3[5] = { -1, -3,  2,  0,  1 };
+	const qnumber qnums4[1] = {  0 };
+	const qnumber qnums5[6] = {  2,  1, -1,  0,  0,  1 };
+	const qnumber qnums6[1] = { -2 };
+	const qnumber* qnums[7] = { qnums0, qnums1, qnums2, qnums3, qnums4, qnums5, qnums6 };
+
+	struct block_sparse_tensor t;
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ARRLEN(dim), dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the allocated block-sparse tensor failed";
+	}
+	block_sparse_tensor_fill_random_normal(numeric_one(t.dtype), numeric_zero(t.dtype), &rng_state, &t);
+
+	assert(block_sparse_tensor_norm2(&t) > 0);
+
+	// only reorder axes with dimension 1
+	const int perm[7] = { 4, 0, 2, 6, 3, 1, 5 };
+
+	// reference calculation
+	struct block_sparse_tensor t_tp_ref;
+	block_sparse_tensor_transpose(perm, &t, &t_tp_ref);
+
+	// in-place transposition
+	block_sparse_tensor_dummy_transpose(perm, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor after the dummy transposition failed";
+	}
+
+	// compare
+	if (!block_sparse_tensor_allclose(&t, &t_tp_ref, 0.)) {
+		return "in-place dummy transposition of a block-sparse tensor does not match reference";
+	}
+
+	delete_block_sparse_tensor(&t_tp_ref);
+	delete_block_sparse_tensor(&t);
 
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
@@ -678,12 +795,18 @@ char* test_block_sparse_tensor_reshape()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// flatten axes
 	const int i_ax = 1;
 	const enum tensor_axis_direction new_axis_dir = TENSOR_AXIS_OUT;
 	struct block_sparse_tensor t_flat;
 	block_sparse_tensor_flatten_axes(&t, i_ax, new_axis_dir, &t_flat);
+	if (!block_sparse_tensor_is_consistent(&t_flat)) {
+		return "internal consistency check of the block-sparse tensor with flattened axes failed";
+	}
 
 	// reshape original dense tensor, as reference
 	const ct_long dim_reshape[4] = { 5, 7 * 4, 11, 3 };
@@ -697,6 +820,9 @@ char* test_block_sparse_tensor_reshape()
 	// split axis again
 	struct block_sparse_tensor s;
 	block_sparse_tensor_split_axis(&t_flat, i_ax, t.dim_logical + i_ax, t.axis_dir + i_ax, (const qnumber**)(t.axis_qnums_logical + i_ax), &s);
+	if (!block_sparse_tensor_is_consistent(&s)) {
+		return "internal consistency check of the block-sparse tensor with split axis failed";
+	}
 
 	// compare
 	if (!block_sparse_tensor_allclose(&s, &t, 0.)) {
@@ -779,6 +905,9 @@ char* test_block_sparse_tensor_matricize_axis()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// isolated axis index
 	for (int i_ax_tns = 0; i_ax_tns < ndim; i_ax_tns++)
@@ -795,6 +924,9 @@ char* test_block_sparse_tensor_matricize_axis()
 				block_sparse_tensor_matricize_axis(&t, i_ax_tns,
 					i_ax_mat, d == 0 ? TENSOR_AXIS_OUT : TENSOR_AXIS_IN,
 					&mat, &info);
+				if (!block_sparse_tensor_is_consistent(&mat)) {
+					return "internal consistency check of the matricized block-sparse tensor failed";
+				}
 
 				// read reference matrix from disk
 				struct dense_tensor mat_ref;
@@ -827,6 +959,9 @@ char* test_block_sparse_tensor_matricize_axis()
 				// undo matricization
 				struct block_sparse_tensor t2;
 				block_sparse_tensor_dematricize_axis(&mat, &info, &t2);
+				if (!block_sparse_tensor_is_consistent(&t2)) {
+					return "internal consistency check of the dematricized block-sparse tensor failed";
+				}
 
 				// compare with original tensor
 				if (!block_sparse_tensor_allclose(&t, &t2, 0.)) {
@@ -906,6 +1041,9 @@ char* test_block_sparse_tensor_slice()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// slicing indices
 	const ct_long nind = 17;
@@ -917,6 +1055,9 @@ char* test_block_sparse_tensor_slice()
 	// perform slicing
 	struct block_sparse_tensor s;
 	block_sparse_tensor_slice(&t, 2, ind, nind, &s);
+	if (!block_sparse_tensor_is_consistent(&s)) {
+		return "internal consistency check of the sliced block-sparse tensor failed";
+	}
 
 	// read reference tensor from disk
 	struct dense_tensor s_ref;
@@ -1001,6 +1142,9 @@ char* test_block_sparse_tensor_multiply_pointwise_vector()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor s;
 	dense_to_block_sparse_tensor(&s_dns, symm, axis_dir, (const qnumber**)qnums, &s);
+	if (!block_sparse_tensor_is_consistent(&s)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	for (int i = 0; i < 2; i++)
 	{
@@ -1018,6 +1162,9 @@ char* test_block_sparse_tensor_multiply_pointwise_vector()
 		// multiply tensors pointwise
 		struct block_sparse_tensor s_mult_t;
 		block_sparse_tensor_multiply_pointwise_vector(&s, &t, i == 0 ? TENSOR_AXIS_RANGE_LEADING : TENSOR_AXIS_RANGE_TRAILING, &s_mult_t);
+		if (!block_sparse_tensor_is_consistent(&s_mult_t)) {
+			return "internal consistency check of the block-sparse tensor after pointwise multiplication by a vector failed";
+		}
 
 		// reference tensors for checking
 		struct dense_tensor s_mult_t_ref;
@@ -1102,6 +1249,9 @@ char* test_block_sparse_tensor_multiply_axes()
 
 		// convert dense to block-sparse tensor
 		dense_to_block_sparse_tensor(&s_dns, symm, s_axis_dir, (const qnumber**)s_qnums, &s);
+		if (!block_sparse_tensor_is_consistent(&s)) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		for (int i = 0; i < s_dns.ndim; i++) {
 			ct_free(s_qnums[i]);
@@ -1142,6 +1292,9 @@ char* test_block_sparse_tensor_multiply_axes()
 
 		// convert dense to block-sparse tensor
 		dense_to_block_sparse_tensor(&t_dns, symm, t_axis_dir, (const qnumber**)t_qnums, &t[i]);
+		if (!block_sparse_tensor_is_consistent(&t[i])) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		for (int j = 0; j < t_dns.ndim; j++) {
 			ct_free(t_qnums[j]);
@@ -1158,6 +1311,9 @@ char* test_block_sparse_tensor_multiply_axes()
 	{
 		struct block_sparse_tensor r;
 		block_sparse_tensor_multiply_axes(&s, i_ax_start, &t[i], i == 0 ? TENSOR_AXIS_RANGE_LEADING : TENSOR_AXIS_RANGE_TRAILING, ndim_mult, &r);
+		if (!block_sparse_tensor_is_consistent(&r)) {
+			return "internal consistency check of the block-sparse tensor resulting from multiplying axes failed";
+		}
 
 		// reference tensor
 		struct dense_tensor r_ref;
@@ -1245,6 +1401,9 @@ char* test_block_sparse_tensor_concatenate()
 
 		// convert dense to block-sparse tensor
 		dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)t_qnums, &tlist[j]);
+		if (!block_sparse_tensor_is_consistent(&tlist[j])) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		for (int i = 0; i < t_dns.ndim; i++) {
 			ct_free(t_qnums[i]);
@@ -1256,6 +1415,9 @@ char* test_block_sparse_tensor_concatenate()
 	struct block_sparse_tensor r;
 	const int i_ax = 1;
 	block_sparse_tensor_concatenate(tlist, num_tensors, i_ax, &r);
+	if (!block_sparse_tensor_is_consistent(&r)) {
+		return "internal consistency check of the concatenated block-sparse tensor failed";
+	}
 
 	// load reference values from disk
 	struct dense_tensor r_ref;
@@ -1340,6 +1502,9 @@ char* test_block_sparse_tensor_block_diag()
 
 		// convert dense to block-sparse tensor
 		dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)t_qnums, &tlist[j]);
+		if (!block_sparse_tensor_is_consistent(&tlist[j])) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		for (int i = 0; i < t_dns.ndim; i++) {
 			ct_free(t_qnums[i]);
@@ -1351,6 +1516,9 @@ char* test_block_sparse_tensor_block_diag()
 	struct block_sparse_tensor r;
 	const int i_ax[3] = { 1, 3, 4 };
 	block_sparse_tensor_block_diag(tlist, num_tensors, i_ax, 3, &r);
+	if (!block_sparse_tensor_is_consistent(&r)) {
+		return "internal consistency check of the block-diagonal block-sparse tensor failed";
+	}
 
 	// load reference values from disk
 	struct dense_tensor r_ref;
@@ -1441,6 +1609,9 @@ char* test_block_sparse_tensor_dot()
 	// convert dense to block-sparse tensors
 	struct block_sparse_tensor s;
 	dense_to_block_sparse_tensor(&s_dns, symm, axis_dir, (const qnumber**)qnums, &s);
+	if (!block_sparse_tensor_is_consistent(&s)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 	// the axis directions of the to-be contracted axes are reversed for the 't' tensor
 	enum tensor_axis_direction* axis_dir_t = ct_malloc(t_dns.ndim * sizeof(enum tensor_axis_direction));
 	for (int i = 0; i < t_dns.ndim; i++) {
@@ -1448,6 +1619,9 @@ char* test_block_sparse_tensor_dot()
 	}
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir_t, (const qnumber**)(qnums + (s_dns.ndim - ndim_mult)), &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 	ct_free(axis_dir_t);
 
 	for (enum tensor_axis_range axrange_s = 0; axrange_s < TENSOR_AXIS_RANGE_NUM; axrange_s++)
@@ -1475,6 +1649,9 @@ char* test_block_sparse_tensor_dot()
 			// block-sparse tensor multiplication
 			struct block_sparse_tensor r;
 			block_sparse_tensor_dot(&sp, axrange_s, &tp, axrange_t, ndim_mult, &r);
+			if (!block_sparse_tensor_is_consistent(&r)) {
+				return "internal consistency check of the block-sparse tensor resulting from the tensor dot product failed";
+			}
 
 			// compare
 			if (!dense_block_sparse_tensor_allclose(&r_ref, &r, 1e-13)) {
@@ -1562,6 +1739,9 @@ char* test_block_sparse_tensor_qr()
 		// convert dense to block-sparse tensor
 		struct block_sparse_tensor a;
 		dense_to_block_sparse_tensor(&a_dns, symm, axis_dir, (const qnumber**)qnums, &a);
+		if (!block_sparse_tensor_is_consistent(&a)) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		// decomposition modes
 		for (int mode = 0; mode < QR_NUM_MODES; mode++)
@@ -1569,6 +1749,9 @@ char* test_block_sparse_tensor_qr()
 			// perform QR decomposition
 			struct block_sparse_tensor q, r;
 			block_sparse_tensor_qr(&a, mode, &q, &r);
+			if (!block_sparse_tensor_is_consistent(&q) || !block_sparse_tensor_is_consistent(&r)) {
+				return "internal consistency check of the block-sparse QR decomposition factors failed";
+			}
 
 			// matrix product 'q r' must be equal to 'a'
 			struct block_sparse_tensor qr;
@@ -1657,6 +1840,9 @@ char* test_block_sparse_tensor_rq()
 		// convert dense to block-sparse tensor
 		struct block_sparse_tensor a;
 		dense_to_block_sparse_tensor(&a_dns, symm, axis_dir, (const qnumber**)qnums, &a);
+		if (!block_sparse_tensor_is_consistent(&a)) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		// decomposition modes
 		for (int mode = 0; mode < QR_NUM_MODES; mode++)
@@ -1664,6 +1850,9 @@ char* test_block_sparse_tensor_rq()
 			// perform RQ decomposition
 			struct block_sparse_tensor r, q;
 			block_sparse_tensor_rq(&a, mode, &r, &q);
+			if (!block_sparse_tensor_is_consistent(&r) || !block_sparse_tensor_is_consistent(&q)) {
+				return "internal consistency check of the block-sparse RQ decomposition factors failed";
+			}
 
 			// matrix product 'r q' must be equal to 'a'
 			struct block_sparse_tensor rq;
@@ -1752,11 +1941,17 @@ char* test_block_sparse_tensor_svd()
 		// convert dense to block-sparse tensor
 		struct block_sparse_tensor a;
 		dense_to_block_sparse_tensor(&a_dns, symm, axis_dir, (const qnumber**)qnums, &a);
+		if (!block_sparse_tensor_is_consistent(&a)) {
+			return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+		}
 
 		// perform SVD
 		struct block_sparse_tensor u, vh;
 		struct dense_tensor s;
 		block_sparse_tensor_svd(&a, &u, &s, &vh);
+		if (!block_sparse_tensor_is_consistent(&u) || !block_sparse_tensor_is_consistent(&vh)) {
+			return "internal consistency check of the block-sparse SVD factors failed";
+		}
 
 		if (s.dtype != CT_DOUBLE_REAL) {
 			return "expecting double data type for singular values";
@@ -1860,11 +2055,17 @@ char* test_block_sparse_tensor_augment_identity_blocks()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	for (int i = 0; i < ndim; i++)
 	{
 		struct block_sparse_tensor t_ext;
 		block_sparse_tensor_augment_identity_blocks(&t, i == 0 ? false : true, &t_ext);
+		if (!block_sparse_tensor_is_consistent(&t_ext)) {
+			return "internal consistency check of the block-sparse tensor augmented by identity blocks failed";
+		}
 
 		// reference tensor
 		struct dense_tensor t_ext_ref;
@@ -1958,6 +2159,9 @@ char* test_block_sparse_tensor_get_entry()
 	// convert dense to block-sparse tensor
 	struct block_sparse_tensor t;
 	dense_to_block_sparse_tensor(&t_dns, symm, axis_dir, (const qnumber**)qnums, &t);
+	if (!block_sparse_tensor_is_consistent(&t)) {
+		return "internal consistency check of the block-sparse tensor converted from a dense tensor failed";
+	}
 
 	// entry accessor
 	struct block_sparse_tensor_entry_accessor acc;
@@ -1983,7 +2187,7 @@ char* test_block_sparse_tensor_get_entry()
 	}
 	ct_free(index);
 	#ifdef CT_ENABLE_GPU
-	mojo_gpu_tensor_upload(t_reconstr.ctx, t_reconstr.data, nelem * sizeof(float), tdata);
+	dense_tensor_copy_from_host(tdata, &t_reconstr);
 	ct_free(tdata);
 	#endif
 

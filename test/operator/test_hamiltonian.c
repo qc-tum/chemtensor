@@ -1,10 +1,18 @@
 #include "hamiltonian.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_ising_1d_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_ising_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_ising_1d_mpo failed";
@@ -21,7 +29,7 @@ char* test_ising_1d_mpo()
 	struct mpo ising_1d_mpo;
 	{
 		struct mpo_assembly assembly;
-		construct_ising_1d_mpo_assembly(nsites, J, h, g, &assembly);
+		construct_ising_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, J, h, g, &assembly);
 		mpo_from_assembly(&assembly, &ising_1d_mpo);
 		delete_mpo_assembly(&assembly);
 	}
@@ -46,9 +54,9 @@ char* test_ising_1d_mpo()
 	}
 	const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
 	struct dense_tensor ising_1d_mat_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &ising_1d_mat_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &ising_1d_mat_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "ising_1d_mat", H5T_NATIVE_DOUBLE, ising_1d_mat_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "ising_1d_mat", &ising_1d_mat_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -64,12 +72,23 @@ char* test_ising_1d_mpo()
 
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_heisenberg_xxz_1d_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_heisenberg_xxz_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_heisenberg_xxz_1d_mpo failed";
@@ -86,7 +105,7 @@ char* test_heisenberg_xxz_1d_mpo()
 	struct mpo heisenberg_xxz_1d_mpo;
 	{
 		struct mpo_assembly assembly;
-		construct_heisenberg_xxz_1d_mpo_assembly(nsites, J, D, h, &assembly);
+		construct_heisenberg_xxz_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, J, D, h, &assembly);
 		mpo_from_assembly(&assembly, &heisenberg_xxz_1d_mpo);
 		delete_mpo_assembly(&assembly);
 	}
@@ -111,9 +130,9 @@ char* test_heisenberg_xxz_1d_mpo()
 	}
 	const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
 	struct dense_tensor heisenberg_xxz_1d_mat_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &heisenberg_xxz_1d_mat_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &heisenberg_xxz_1d_mat_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "heisenberg_xxz_1d_mat", H5T_NATIVE_DOUBLE, heisenberg_xxz_1d_mat_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "heisenberg_xxz_1d_mat", &heisenberg_xxz_1d_mat_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -129,12 +148,23 @@ char* test_heisenberg_xxz_1d_mpo()
 
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_bose_hubbard_1d_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_bose_hubbard_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_bose_hubbard_1d_mpo failed";
@@ -154,7 +184,7 @@ char* test_bose_hubbard_1d_mpo()
 	struct mpo bose_hubbard_1d_mpo;
 	{
 		struct mpo_assembly assembly;
-		construct_bose_hubbard_1d_mpo_assembly(nsites, d, t, u, mu, &assembly);
+		construct_bose_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, d, t, u, mu, &assembly);
 		mpo_from_assembly(&assembly, &bose_hubbard_1d_mpo);
 		delete_mpo_assembly(&assembly);
 	}
@@ -179,9 +209,9 @@ char* test_bose_hubbard_1d_mpo()
 	}
 	const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
 	struct dense_tensor bose_hubbard_1d_mat_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &bose_hubbard_1d_mat_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &bose_hubbard_1d_mat_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "bose_hubbard_1d_mat", H5T_NATIVE_DOUBLE, bose_hubbard_1d_mat_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "bose_hubbard_1d_mat", &bose_hubbard_1d_mat_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -197,12 +227,23 @@ char* test_bose_hubbard_1d_mpo()
 
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_fermi_hubbard_1d_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_fermi_hubbard_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_fermi_hubbard_1d_mpo failed";
@@ -219,7 +260,7 @@ char* test_fermi_hubbard_1d_mpo()
 	struct mpo fermi_hubbard_1d_mpo;
 	{
 		struct mpo_assembly assembly;
-		construct_fermi_hubbard_1d_mpo_assembly(nsites, t, u, mu, &assembly);
+		construct_fermi_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, t, u, mu, &assembly);
 		mpo_from_assembly(&assembly, &fermi_hubbard_1d_mpo);
 		delete_mpo_assembly(&assembly);
 	}
@@ -244,9 +285,9 @@ char* test_fermi_hubbard_1d_mpo()
 	}
 	const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
 	struct dense_tensor fermi_hubbard_1d_mat_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &fermi_hubbard_1d_mat_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &fermi_hubbard_1d_mat_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "fermi_hubbard_1d_mat", H5T_NATIVE_DOUBLE, fermi_hubbard_1d_mat_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "fermi_hubbard_1d_mat", &fermi_hubbard_1d_mat_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -262,23 +303,27 @@ char* test_fermi_hubbard_1d_mpo()
 
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_molecular_hamiltonian_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_molecular_hamiltonian_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_molecular_hamiltonian_mpo failed";
 	}
-
-	const hid_t hdf5_type_ids[4] = {
-		H5T_NATIVE_FLOAT,
-		H5T_NATIVE_DOUBLE,
-		construct_hdf5_single_complex_dtype(false),
-		construct_hdf5_double_complex_dtype(false),
-	};
 
 	// number of fermionic modes (orbitals)
 	const int nmodes = 7;
@@ -292,20 +337,20 @@ char* test_molecular_hamiltonian_mpo()
 		struct dense_tensor tkin;
 		{
 			const ct_long dim_tkin[2] = { nmodes, nmodes };
-			allocate_dense_tensor((enum numeric_type)idtype, 2, dim_tkin, &tkin);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) (enum numeric_type)idtype, 2, dim_tkin, &tkin);
 			char varname[1024];
 			sprintf(varname, "tkin_t%i", idtype);
-			if (read_hdf5_dataset(file, varname, hdf5_type_ids[idtype], tkin.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &tkin) < 0) {
 				return "reading kinetic hopping coefficients from disk failed";
 			}
 		}
 		struct dense_tensor vint;
 		{
 			const ct_long dim_vint[4] = { nmodes, nmodes, nmodes, nmodes };
-			allocate_dense_tensor((enum numeric_type)idtype, 4, dim_vint, &vint);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) (enum numeric_type)idtype, 4, dim_vint, &vint);
 			char varname[1024];
 			sprintf(varname, "vint_t%i", idtype);
-			if (read_hdf5_dataset(file, varname, hdf5_type_ids[idtype], vint.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &vint) < 0) {
 				return "reading interaction potential coefficients from disk failed";
 			}
 		}
@@ -348,9 +393,9 @@ char* test_molecular_hamiltonian_mpo()
 				return "obtaining dimensions of reference Hamiltonian failed";
 			}
 			const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
-			allocate_dense_tensor((enum numeric_type)idtype, 4, dim_ref, &molecular_hamiltonian_mat_ref);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) (enum numeric_type)idtype, 4, dim_ref, &molecular_hamiltonian_mat_ref);
 			// read values from disk
-			if (read_hdf5_dataset(file, varname, hdf5_type_ids[idtype], molecular_hamiltonian_mat_ref.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &molecular_hamiltonian_mat_ref) < 0) {
 				return "reading matrix entries from disk failed";
 			}
 		}
@@ -373,9 +418,11 @@ char* test_molecular_hamiltonian_mpo()
 		delete_dense_tensor(&tkin);
 	}
 
-	H5Tclose(hdf5_type_ids[2]);
-	H5Tclose(hdf5_type_ids[3]);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }
@@ -383,17 +430,17 @@ char* test_molecular_hamiltonian_mpo()
 
 char* test_spin_molecular_hamiltonian_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_spin_molecular_hamiltonian_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_spin_molecular_hamiltonian_mpo failed";
 	}
-
-	const hid_t hdf5_type_ids[4] = {
-		H5T_NATIVE_FLOAT,
-		H5T_NATIVE_DOUBLE,
-		construct_hdf5_single_complex_dtype(false),
-		construct_hdf5_double_complex_dtype(false),
-	};
 
 	// number of spin-endowed lattice sites (spatial orbitals)
 	const int nsites = 4;
@@ -407,20 +454,20 @@ char* test_spin_molecular_hamiltonian_mpo()
 		struct dense_tensor tkin;
 		{
 			const ct_long dim_tkin[2] = { nsites, nsites };
-			allocate_dense_tensor((enum numeric_type)idtype, 2, dim_tkin, &tkin);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) (enum numeric_type)idtype, 2, dim_tkin, &tkin);
 			char varname[1024];
 			sprintf(varname, "tkin_t%i", idtype);
-			if (read_hdf5_dataset(file, varname, hdf5_type_ids[idtype], tkin.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &tkin) < 0) {
 				return "reading kinetic hopping coefficients from disk failed";
 			}
 		}
 		struct dense_tensor vint;
 		{
 			const ct_long dim_vint[4] = { nsites, nsites, nsites, nsites };
-			allocate_dense_tensor((enum numeric_type)idtype, 4, dim_vint, &vint);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) (enum numeric_type)idtype, 4, dim_vint, &vint);
 			char varname[1024];
 			sprintf(varname, "vint_t%i", idtype);
-			if (read_hdf5_dataset(file, varname, hdf5_type_ids[idtype], vint.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &vint) < 0) {
 				return "reading interaction potential coefficients from disk failed";
 			}
 		}
@@ -450,9 +497,9 @@ char* test_spin_molecular_hamiltonian_mpo()
 				return "obtaining dimensions of reference Hamiltonian failed";
 			}
 			const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
-			allocate_dense_tensor((enum numeric_type)idtype, 4, dim_ref, &molecular_hamiltonian_mat_ref);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) (enum numeric_type)idtype, 4, dim_ref, &molecular_hamiltonian_mat_ref);
 			// read values from disk
-			if (read_hdf5_dataset(file, varname, hdf5_type_ids[idtype], molecular_hamiltonian_mat_ref.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &molecular_hamiltonian_mat_ref) < 0) {
 				return "reading matrix entries from disk failed";
 			}
 		}
@@ -470,9 +517,11 @@ char* test_spin_molecular_hamiltonian_mpo()
 		delete_dense_tensor(&tkin);
 	}
 
-	H5Tclose(hdf5_type_ids[2]);
-	H5Tclose(hdf5_type_ids[3]);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }
@@ -480,6 +529,13 @@ char* test_spin_molecular_hamiltonian_mpo()
 
 char* test_quadratic_fermionic_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_quadratic_fermionic_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_quadratic_fermionic_mpo failed";
@@ -501,7 +557,7 @@ char* test_quadratic_fermionic_mpo()
 	struct mpo quadratic_fermionic_mpo;
 	{
 		struct mpo_assembly assembly;
-		construct_quadratic_fermionic_mpo_assembly(nsites, coeffc, coeffa, &assembly);
+		construct_quadratic_fermionic_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, coeffc, coeffa, &assembly);
 		mpo_from_assembly(&assembly, &quadratic_fermionic_mpo);
 		delete_mpo_assembly(&assembly);
 	}
@@ -526,9 +582,9 @@ char* test_quadratic_fermionic_mpo()
 	}
 	const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
 	struct dense_tensor quadratic_fermionic_mat_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &quadratic_fermionic_mat_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &quadratic_fermionic_mat_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "quadratic_fermionic_mat", H5T_NATIVE_DOUBLE, quadratic_fermionic_mat_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "quadratic_fermionic_mat", &quadratic_fermionic_mat_ref) < 0) {
 		return "reading matrix entries from disk failed";
 	}
 
@@ -546,12 +602,23 @@ char* test_quadratic_fermionic_mpo()
 
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_quadratic_spin_fermionic_mpo()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_quadratic_spin_fermionic_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_quadratic_spin_fermionic_mpo failed";
@@ -575,7 +642,7 @@ char* test_quadratic_spin_fermionic_mpo()
 		struct mpo quadratic_spin_fermionic_mpo;
 		{
 			struct mpo_assembly assembly;
-			construct_quadratic_spin_fermionic_mpo_assembly(nsites, coeffc, coeffa, sigma, &assembly);
+			construct_quadratic_spin_fermionic_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, coeffc, coeffa, sigma, &assembly);
 			mpo_from_assembly(&assembly, &quadratic_spin_fermionic_mpo);
 			delete_mpo_assembly(&assembly);
 		}
@@ -602,9 +669,9 @@ char* test_quadratic_spin_fermionic_mpo()
 		}
 		const ct_long dim_ref[4] = { 1, dims_ref_hsize[0], dims_ref_hsize[1], 1 };  // include dummy virtual bond dimensions
 		struct dense_tensor quadratic_spin_fermionic_mat_ref;
-		allocate_dense_tensor(CT_DOUBLE_REAL, 4, dim_ref, &quadratic_spin_fermionic_mat_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 4, dim_ref, &quadratic_spin_fermionic_mat_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, quadratic_spin_fermionic_mat_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &quadratic_spin_fermionic_mat_ref) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 
@@ -623,6 +690,10 @@ char* test_quadratic_spin_fermionic_mpo()
 	ct_free(coeffc);
 
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

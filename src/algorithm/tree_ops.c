@@ -37,7 +37,7 @@ void ttno_inner_product(const struct ttns* chi, const struct ttno* op, const str
 	assert(avg_bonds[i_root].ndim == 0);
 	assert(avg_bonds[i_root].nelem == 1);
 	assert(avg_bonds[i_root].nblocks == 1);
-	memcpy(ret, avg_bonds[i_root].data, sizeof_numeric_type(avg_bonds[i_root].dtype));
+	block_sparse_tensor_copy_to_host(&avg_bonds[i_root], ret);
 
 	for (int l = 0; l < psi->topology.num_nodes; l++) {
 		delete_block_sparse_tensor(&avg_bonds[l]);

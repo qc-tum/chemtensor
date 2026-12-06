@@ -54,7 +54,7 @@ void construct_local_operator(const struct local_op_ref* opics, const int nopics
 	{
 		// construct dummy identity operator
 		const ct_long dim[2] = { 1, 1 };
-		allocate_dense_tensor(opmap[0].dtype, 2, dim, op);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(opmap[0].ctx) opmap[0].dtype, 2, dim, op);
 		dense_tensor_set_identity(op);
 		// scale by weight factor
 		switch (op->dtype)

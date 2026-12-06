@@ -2,6 +2,7 @@
 #include "ttno.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -9,6 +10,13 @@
 
 char* test_ttno_graph_from_opchains()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_ttno_graph_from_opchains.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_ttno_graph_from_opchains failed";
@@ -132,19 +140,19 @@ char* test_ttno_graph_from_opchains()
 	const int num_local_ops = 18;
 	struct dense_tensor opmap_tensor;
 	const ct_long dim_opmt[3] = { num_local_ops, d, d };
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
 	// read values from disk
-	if (read_hdf5_dataset(file, "opmap", hdf5_dcomplex_id, opmap_tensor.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "opmap", &opmap_tensor) < 0) {
 		return "reading tensor entries from disk failed";
 	}
-	// copy individual operators
+	// extract individual operators
 	struct dense_tensor* opmap = ct_malloc(num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < num_local_ops; i++)
 	{
+		const ct_long ind[1] = { i };
+		dense_tensor_slice(&opmap_tensor, 0, ind, 1, &opmap[i]);
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &opmap[i]);
-		const dcomplex* data = opmap_tensor.data;
-		memcpy(opmap[i].data, &data[i * d*d], d*d * sizeof(dcomplex));
+		reshape_dense_tensor(2, dim, &opmap[i]);
 	}
 	delete_dense_tensor(&opmap_tensor);
 
@@ -161,7 +169,7 @@ char* test_ttno_graph_from_opchains()
 	// sum matrix representations of individual operator chains, as reference
 	struct dense_tensor mat_ref;
 	const ct_long dim_mat_ref[2] = { dim_full_physical, dim_full_physical };
-	allocate_zero_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim_mat_ref, &mat_ref);
+	allocate_zero_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim_mat_ref, &mat_ref);
 	for (int i = 0; i < nchains; i++)
 	{
 		struct dense_tensor c;
@@ -192,6 +200,10 @@ char* test_ttno_graph_from_opchains()
 
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

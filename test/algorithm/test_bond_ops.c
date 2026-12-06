@@ -2,24 +2,30 @@
 #include "util.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_split_block_sparse_matrix_svd()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_split_block_sparse_matrix_svd.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_split_block_sparse_matrix_svd failed";
 	}
-
-	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
 
 	const ct_long dim[2] = { 181, 191 };
 	const ct_long max_vdim = 200;
 
 	// read dense tensor from disk
 	struct dense_tensor a_dns;
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, 2, dim, &a_dns);
-	if (read_hdf5_dataset(file, "a", hdf5_scomplex_id, a_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 2, dim, &a_dns);
+	if (read_hdf5_dense_tensor_data(file, "a", &a_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -56,14 +62,14 @@ char* test_split_block_sparse_matrix_svd()
 	// reference reassembled matrix after splitting
 	// without renormalization
 	struct dense_tensor a_trunc_plain_ref;
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, 2, dim, &a_trunc_plain_ref);
-	if (read_hdf5_dataset(file, "a_trunc_plain", hdf5_scomplex_id, a_trunc_plain_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 2, dim, &a_trunc_plain_ref);
+	if (read_hdf5_dense_tensor_data(file, "a_trunc_plain", &a_trunc_plain_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 	// with renormalization
 	struct dense_tensor a_trunc_renrm_ref;
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, 2, dim, &a_trunc_renrm_ref);
-	if (read_hdf5_dataset(file, "a_trunc_renrm", hdf5_scomplex_id, a_trunc_renrm_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 2, dim, &a_trunc_renrm_ref);
+	if (read_hdf5_dense_tensor_data(file, "a_trunc_renrm", &a_trunc_renrm_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -122,8 +128,11 @@ char* test_split_block_sparse_matrix_svd()
 	}
 	delete_dense_tensor(&a_dns);
 
-	H5Tclose(hdf5_scomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }
@@ -131,6 +140,13 @@ char* test_split_block_sparse_matrix_svd()
 
 char* test_split_block_sparse_matrix_svd_zero()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const ct_long dim[2] = { 7, 5 };
 	const ct_long max_vdim = 10;
 
@@ -141,7 +157,7 @@ char* test_split_block_sparse_matrix_svd_zero()
 	const qnumber* qnums[2] = { qnums0, qnums1 };
 
 	struct block_sparse_tensor a;
-	allocate_block_sparse_tensor(CT_SINGLE_COMPLEX, 2, dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &a);
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 2, dim, ABELIAN_SYMMETRY_U1, axis_dir, qnums, &a);
 	if (block_sparse_tensor_norm2(&a) != 0) {
 		return "block-sparse matrix should be logically zero";
 	}
@@ -196,6 +212,10 @@ char* test_split_block_sparse_matrix_svd_zero()
 	}
 
 	delete_block_sparse_tensor(&a);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

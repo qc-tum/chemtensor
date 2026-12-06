@@ -122,12 +122,12 @@ int mojo_gpu_count_identity_deviation(mojo_gpu_context* ctx, const enum numeric_
 /// Same conventions as for 'mojo_gpu_count_abs_greater'; in particular, NaN deviations are not counted.
 int mojo_gpu_count_adjoint_deviation(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, const double tol, ct_long* result);
 
-/// \brief Compute the generalized trace (sum of the diagonal entries t[i, i, ..., i]) of a tensor of degree 'ndim' (between 1 and 8),
+/// \brief Compute the generalized trace (sum of the diagonal entries t[i, i, ..., i]) of a tensor of degree 'ndim' (between 1 and 16),
 /// whose dimensions 'dim' (array of length 'ndim' in host memory) must all agree, and store it as scalar of type 'dtype' in host memory 'result'.
 /// As for 'mojo_gpu_nrm2', this function waits for the computation to complete.
 int mojo_gpu_trace(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* dim, const mojo_gpu_tensor* t, void* result);
 
-/// \brief Enqueue setting the tensor 't' of degree 'ndim' (between 1 and 8), whose dimensions 'dim' (array of length 'ndim' in host memory)
+/// \brief Enqueue setting the tensor 't' of degree 'ndim' (between 1 and 16), whose dimensions 'dim' (array of length 'ndim' in host memory)
 /// must all agree, to the identity operator: the diagonal entries t[i, i, ..., i] are set to one and all other entries to zero.
 int mojo_gpu_set_identity(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* dim, mojo_gpu_tensor* t);
 
@@ -143,7 +143,7 @@ int mojo_gpu_cyclic_partial_trace_update(mojo_gpu_context* ctx, const enum numer
 /// \brief Enqueue the generalized transpose of the tensor 't' of degree 'ndim' with dimensions 'dim' (array of length 'ndim' in host memory):
 /// the i-th axis of the output tensor 'r' is the perm[i]-th axis of 't';
 /// 'perm' is an array of length 'ndim' in host memory. Axes of dimension 1 are removed and input axes which remain consecutive in the output
-/// are fused; the resulting effective degree must not exceed 8. 'r' must provide space for the same number of entries as 't' and must not overlap with it.
+/// are fused; the resulting effective degree must not exceed 16. 'r' must provide space for the same number of entries as 't' and must not overlap with it.
 int mojo_gpu_transpose(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const int* perm, const ct_long* dim, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
 
 /// \brief Enqueue the generalized conjugate transpose of the tensor 't', as 'mojo_gpu_transpose', with complex entries additionally conjugated
@@ -167,11 +167,28 @@ int mojo_gpu_slice_scatter(mojo_gpu_context* ctx, const enum numeric_type dtype,
 int mojo_gpu_slice_scale(mojo_gpu_context* ctx, const enum numeric_type dtype, const enum numeric_type sdtype, ct_long ld, ct_long n, ct_long td, ct_long nind,
 	const ct_long* ind, const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
 
+/// \brief Enqueue a batch of slicing operations within the arrays 't' and 'r' as a single kernel launch (e.g., for all dense blocks of a block-sparse tensor).
+/// 'item_info' (host array of length 7 * num_items) contains for each item the tuple (offset in 't', offset in 'r', ld, n, td, nind, start of its indices),
+/// with offsets in units of entries of the numeric data type 'dtype'. For 'scatter' = 0, the item selects r[j, k, c] = t[j, ind[k], c] as for 'mojo_gpu_slice',
+/// with the source interpreted as ld x n x td and the destination as ld x nind x td array at the respective offsets; for 'scatter' != 0, it writes
+/// r[j, ind[k], c] = t[j, k, c] as for 'mojo_gpu_slice_scatter' (source ld x nind x td, destination ld x n x td). The indices ind[0], ..., ind[nind - 1]
+/// of an item are the entries 'start', ..., 'start + nind - 1' of the host array 'ind' of length 'num_ind', or the identity map ind[k] = k for a negative start.
+/// The regions written by different items must not overlap, and 'r' must not overlap with 't'. The host arrays may be modified or released once the function returns.
+int mojo_gpu_slice_batched(mojo_gpu_context* ctx, const enum numeric_type dtype, const int scatter, ct_long num_items, const ct_long* item_info,
+	ct_long num_ind, const ct_long* ind, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue a batch of slicing operations with scaling, r[j, k, c] = s[sind[k]] t[j, ind[k], c], as a single kernel launch.
+/// 'item_info' (host array of length 8 * num_items) contains for each item the tuple of 'mojo_gpu_slice_batched' (gather) followed by the start of its
+/// scaling indices sind[0], ..., sind[nind - 1] within the host array 'ind' (entries in [0, ns)). 'dtype' is the numeric data type of 't' and 'r',
+/// and 'sdtype' that of the vector 's' of length 'ns', which must be either 'dtype' or the corresponding real type.
+int mojo_gpu_slice_scale_batched(mojo_gpu_context* ctx, const enum numeric_type dtype, const enum numeric_type sdtype, ct_long num_items, const ct_long* item_info,
+	ct_long num_ind, const ct_long* ind, ct_long ns, const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
 /// \brief Enqueue inserting the tensor 't' of degree 'ndim' with dimensions 'tdim' as sub-block into the tensor 'r' of the same degree with dimensions 'rdim',
 /// starting at the multi-index 'offset': r[offset[0] + i_0, ...] = t[i_0, ...], with all other entries of 'r' left unchanged ('tdim', 'rdim' and 'offset' are
 /// arrays of length 'ndim' in host memory, and offset[i] + tdim[i] <= rdim[i] is required). Used, e.g., for composing block-diagonal tensors.
 /// 'r' must not overlap with 't'. After fusing each axis along which 't' and 'r' have the same dimension with the preceding axis,
-/// the effective degree must not exceed 8.
+/// the effective degree must not exceed 16.
 int mojo_gpu_insert_block(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* tdim, const ct_long* rdim, const ct_long* offset,
 	const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
 
@@ -193,7 +210,7 @@ int mojo_gpu_block_scatter(mojo_gpu_context* ctx, const enum numeric_type dtype,
 /// 'pad_before' and 'pad_after' ('dim', 'pad_before' and 'pad_after' are arrays of length 'ndim' in host memory):
 /// the output tensor 'r' has dimensions pad_before[i] + dim[i] + pad_after[i], and r[pad_before[0] + i_0, ...] = t[i_0, ...], with all other entries set to zero.
 /// 'r' does not need to be initialized, and must not overlap with 't'. After fusing each axis without padding with the preceding axis,
-/// the effective degree must not exceed 8.
+/// the effective degree must not exceed 16.
 int mojo_gpu_pad_zeros(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* dim, const ct_long* pad_before, const ct_long* pad_after,
 	const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
 
@@ -232,11 +249,33 @@ int mojo_gpu_kronecker(mojo_gpu_context* ctx, const enum numeric_type dtype, con
 /// and op(A) = A otherwise, and likewise for B (stored as n x k matrix if 'trans_b' is non-zero), as for BLAS ?gemm.
 /// As in BLAS, the previous entries of C are not accessed for beta = 0.
 ///
-/// For beta != 0, a temporary GPU buffer of the size of C is used. For real data types, a transposed A is transposed
+/// For real data types, a temporary GPU buffer of the size of C is used if beta != 0, and a transposed A is transposed
 /// explicitly into a temporary GPU buffer, whereas a transposed B does not require additional memory.
 /// Single precision variants may use reduced-precision matrix units of the GPU for larger matrices (such as TF32 tensor cores on NVIDIA GPUs),
 /// resulting in a relative error around 1e-3.
-/// Complex matrix products are mapped to a single real matrix product of size m x 2k x 2n
+/// Complex matrix products are computed by a native complex kernel (a single kernel launch without temporary memory),
+/// except for single precision products with m n k > 2^25, which are mapped to a single real matrix product of size m x 2k x 2n
 /// (using temporary GPU memory, which also absorbs the transpositions), i.e., the same number of floating-point operations as four real products.
 int mojo_gpu_gemm(mojo_gpu_context* ctx, const enum numeric_type dtype, const int trans_a, const int trans_b, ct_long m, ct_long n, ct_long k,
 	const void* alpha, const mojo_gpu_tensor* a, const mojo_gpu_tensor* b, const void* beta, mojo_gpu_tensor* c);
+
+/// \brief Enqueue a group of matrix multiplications C_p <- alpha sum_q op(A_q) op(B_q) + beta C_p, p = 0, ..., num_out - 1, as a single kernel launch,
+/// where the sum runs over the contributions q assigned to output matrix p. All matrices are stored contiguously (row-major) at element offsets
+/// within the arrays 'a', 'b' and 'c' (offsets in units of entries of the numeric data type 'dtype').
+///
+/// 'out_info' (host array of length 5 * num_out) contains for each output matrix p the tuple
+/// (offset of C_p, m_p, n_p, index of its first contribution, number of contributions), with C_p: m_p x n_p and its contributions stored consecutively.
+/// 'contrib_info' (host array of length 3 * num_contrib) contains for each contribution q the tuple (offset of A_q, offset of B_q, k_q),
+/// with op(A_q): m_p x k_q, op(B_q): k_q x n_p, where op(X) = X^T if the corresponding flag 'trans_a' or 'trans_b' is non-zero
+/// (A_q then stored as k_q x m_p and B_q as n_p x k_q matrix). The contributions are accumulated in a fixed order without atomic operations;
+/// the output matrices must not overlap. As in BLAS, the previous entries of C_p are not accessed for beta = 0. Output matrices without contributions
+/// are set to beta C_p. The host arrays may be modified or released once the function returns.
+///
+/// The kernel is optimized for many small matrices; see 'mojo_gpu_gemm_grouped_max_size' for the size of products beyond which 'mojo_gpu_gemm' is preferable.
+int mojo_gpu_gemm_grouped(mojo_gpu_context* ctx, const enum numeric_type dtype, const int trans_a, const int trans_b,
+	ct_long num_out, const ct_long* out_info, ct_long num_contrib, const ct_long* contrib_info,
+	const void* alpha, const mojo_gpu_tensor* a, const mojo_gpu_tensor* b, const void* beta, mojo_gpu_tensor* c);
+
+/// \brief Size m n k of a matrix product beyond which 'mojo_gpu_gemm' is expected to be faster than including the product
+/// in 'mojo_gpu_gemm_grouped', for the numeric data type 'dtype' (negative for an invalid data type).
+ct_long mojo_gpu_gemm_grouped_max_size(const enum numeric_type dtype);

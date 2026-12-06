@@ -16,7 +16,8 @@
 /// \brief Block-sparse tensor structure.
 ///
 /// Sparsity structure is imposed by additive quantum numbers.
-/// The data of all blocks is stored in a single contiguous array, in the order of 'block_list'.
+/// The data of all blocks is stored in a single contiguous array (initially in the order of 'block_list';
+/// operations such as inverting axis quantum numbers may reorder the blocks without moving their data).
 /// The start of each block within the array is aligned to 'CT_BLOCK_DATA_ALIGN' bytes (defined in block_sparse_tensor.c),
 /// i.e., there can be zero padding entries between consecutive blocks (but not before the first or after the last block).
 ///
@@ -49,13 +50,25 @@ struct block_sparse_tensor
 
 // allocation and construction
 
-void allocate_block_sparse_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, const enum abelian_symmetry symm, const enum tensor_axis_direction* axis_dir, const qnumber** qnums, struct block_sparse_tensor* t);
+void allocate_block_sparse_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, const enum abelian_symmetry symm, const enum tensor_axis_direction* axis_dir, const qnumber** qnums, struct block_sparse_tensor* t);
 
 void allocate_block_sparse_tensor_like(const struct block_sparse_tensor* s, struct block_sparse_tensor* t);
 
 void delete_block_sparse_tensor(struct block_sparse_tensor* t);
 
 void copy_block_sparse_tensor(const struct block_sparse_tensor* src, struct block_sparse_tensor* dst);
+
+int block_sparse_tensor_copy_to_host(const struct block_sparse_tensor* t, void* data);
+
+int block_sparse_tensor_copy_from_host(const void* data, struct block_sparse_tensor* t);
+
+
+//________________________________________________________________________________________________________________________
+//
+
+// internal consistency checking
+
+bool block_sparse_tensor_is_consistent(const struct block_sparse_tensor* t);
 
 
 //________________________________________________________________________________________________________________________
@@ -117,6 +130,8 @@ void dense_to_block_sparse_tensor_entries(const struct dense_tensor* t, struct b
 void block_sparse_tensor_transpose(const int* perm, const struct block_sparse_tensor* t, struct block_sparse_tensor* r);
 
 void block_sparse_tensor_conjugate_transpose(const int* perm, const struct block_sparse_tensor* t, struct block_sparse_tensor* r);
+
+void block_sparse_tensor_dummy_transpose(const int* perm, struct block_sparse_tensor* t);
 
 
 //________________________________________________________________________________________________________________________

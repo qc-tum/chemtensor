@@ -4,6 +4,7 @@
 #include "tree_ops.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -45,7 +46,7 @@ static void local_opchains_to_ttno_graph(const struct op_chain* lopchains, const
 ///
 /// \brief Construct a TTNO assembly representation of the Bose-Hubbard Hamiltonian with nearest-neighbor hopping on a one-dimensional lattice.
 ///
-static void construct_bose_hubbard_1d_ttno_assembly(const int nsites_physical, const ct_long d, const double t, const double u, const double mu, const struct abstract_graph* topology, struct ttno_assembly* assembly)
+static void construct_bose_hubbard_1d_ttno_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites_physical, const ct_long d, const double t, const double u, const double mu, const struct abstract_graph* topology, struct ttno_assembly* assembly)
 {
 	assert(nsites_physical >= 2);
 	assert(d >= 1);
@@ -70,30 +71,37 @@ static void construct_bose_hubbard_1d_ttno_assembly(const int nsites_physical, c
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < assembly->num_local_ops; i++) {
 		const ct_long dim[2] = { assembly->d, assembly->d };
-		allocate_zero_dense_tensor(assembly->dtype, 2, dim, &assembly->opmap[i]);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) assembly->dtype, 2, dim, &assembly->opmap[i]);
 	}
 	// identity operator
 	dense_tensor_set_identity(&assembly->opmap[OID_Id]);
+	// assemble the operator entries in a host buffer
+	double* data = ct_malloc(d*d * sizeof(double));
 	// bosonic creation operator
-	double* b_dag = assembly->opmap[OID_Bd].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d - 1; i++) {
-		b_dag[(i + 1)*d + i] = sqrt(i + 1);
+		data[(i + 1)*d + i] = sqrt(i + 1);
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_Bd]);
 	// bosonic annihilation operator
-	double* b_ann = assembly->opmap[OID_B].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d - 1; i++) {
-		b_ann[i*d + (i + 1)] = sqrt(i + 1);
+		data[i*d + (i + 1)] = sqrt(i + 1);
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_B]);
 	// bosonic number operator
-	double* numop = assembly->opmap[OID_N].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d; i++) {
-		numop[i*d + i] = i;
+		data[i*d + i] = i;
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_N]);
 	// bosonic local interaction operator n (n - 1) / 2
-	double* v_int = assembly->opmap[OID_NI].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d; i++) {
-		v_int[i*d + i] = i * (i - 1) / 2;
+		data[i*d + i] = i * (i - 1) / 2;
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_NI]);
+	ct_free(data);
 
 	// coefficient map; first two entries must always be 0 and 1
 	const double coeffmap[] = { 0, 1, -t, -mu, u };
@@ -137,6 +145,13 @@ static inline int read_quantum_numbers(const hid_t file, const char* varname, ct
 
 char* test_bug_flow_update_basis_leaf()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_bug_flow_update_basis_leaf.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_bug_flow_update_basis_leaf failed";
@@ -262,8 +277,8 @@ char* test_bug_flow_update_basis_leaf()
 			// read dense tensor from disk
 			struct dense_tensor a_state_0_dns;
 			const ct_long dim_dns[2] = { d, dim_bond_state };
-			allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim_dns, &a_state_0_dns);
-			if (read_hdf5_dataset(file, "a_state_0", hdf5_dcomplex_id, a_state_0_dns.data) < 0) {
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim_dns, &a_state_0_dns);
+			if (read_hdf5_dense_tensor_data(file, "a_state_0", &a_state_0_dns) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 
@@ -324,8 +339,8 @@ char* test_bug_flow_update_basis_leaf()
 			// read dense tensor from disk
 			struct dense_tensor a_op_dns;
 			const ct_long dim[3] = { d, d, dim_bond_op };
-			allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim, &a_op_dns);
-			if (read_hdf5_dataset(file, "a_op", hdf5_dcomplex_id, a_op_dns.data) < 0) {
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim, &a_op_dns);
+			if (read_hdf5_dense_tensor_data(file, "a_op", &a_op_dns) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 
@@ -367,8 +382,8 @@ char* test_bug_flow_update_basis_leaf()
 			// read dense tensor from disk
 			struct dense_tensor env_parent_dns;
 			const ct_long dim[3] = { dim_bond_state, dim_bond_op, dim_bond_state };
-			allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim, &env_parent_dns);
-			if (read_hdf5_dataset(file, "env_parent", hdf5_dcomplex_id, env_parent_dns.data) < 0) {
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim, &env_parent_dns);
+			if (read_hdf5_dense_tensor_data(file, "env_parent", &env_parent_dns) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 
@@ -395,8 +410,8 @@ char* test_bug_flow_update_basis_leaf()
 			// read dense tensor from disk
 			struct dense_tensor s0_dns;
 			const ct_long dim[2] = { dim_bond_state, dim_bond_state };
-			allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &s0_dns);
-			if (read_hdf5_dataset(file, "s0", hdf5_dcomplex_id, s0_dns.data) < 0) {
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &s0_dns);
+			if (read_hdf5_dense_tensor_data(file, "s0", &s0_dns) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 
@@ -448,8 +463,8 @@ char* test_bug_flow_update_basis_leaf()
 				return "obtaining dimensions of reference tensor failed";
 			}
 			const ct_long dim[3] = { dim_file[0], m < 2 ? dim_file[1] : 1, m < 2 ? 0 : dim_file[1] };  // include potential dummy auxiliary axis
-			allocate_dense_tensor(CT_DOUBLE_COMPLEX, m == 2 ? 3 : 2, dim, &a_state_1_ref);
-			if (read_hdf5_dataset(file, "a_state_1", hdf5_dcomplex_id, a_state_1_ref.data) < 0) {
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, m == 2 ? 3 : 2, dim, &a_state_1_ref);
+			if (read_hdf5_dense_tensor_data(file, "a_state_1", &a_state_1_ref) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 		}
@@ -491,12 +506,23 @@ char* test_bug_flow_update_basis_leaf()
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_bug_flow_update_connecting_tensor()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_bug_flow_update_connecting_tensor.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_bug_flow_update_connecting_tensor failed";
@@ -607,8 +633,8 @@ char* test_bug_flow_update_connecting_tensor()
 		// read dense tensor from disk
 		struct dense_tensor c0_dns;
 		const ct_long dim[5] = { dim_bond02_state, dim_bond12_state, d, dim_bond23_state, dim_bond24_state };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, dim, &c0_dns);
-		if (read_hdf5_dataset(file, "c0", hdf5_dcomplex_id, c0_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, dim, &c0_dns);
+		if (read_hdf5_dense_tensor_data(file, "c0", &c0_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -632,8 +658,8 @@ char* test_bug_flow_update_connecting_tensor()
 		// read dense tensor from disk
 		struct dense_tensor a_op_dns;
 		const ct_long dim[6] = { dim_bond02_op, dim_bond12_op, d, d, dim_bond23_op, dim_bond24_op };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 6, dim, &a_op_dns);
-		if (read_hdf5_dataset(file, "a_op", hdf5_dcomplex_id, a_op_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 6, dim, &a_op_dns);
+		if (read_hdf5_dense_tensor_data(file, "a_op", &a_op_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -657,8 +683,8 @@ char* test_bug_flow_update_connecting_tensor()
 		// read dense tensor from disk
 		struct dense_tensor avg_bond_dns;
 		const ct_long dim[3] = { dim_bond02_state, dim_bond02_op, dim_bond02_state };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim, &avg_bond_dns);
-		if (read_hdf5_dataset(file, "avg02", hdf5_dcomplex_id, avg_bond_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim, &avg_bond_dns);
+		if (read_hdf5_dense_tensor_data(file, "avg02", &avg_bond_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -680,8 +706,8 @@ char* test_bug_flow_update_connecting_tensor()
 		// read dense tensor from disk
 		struct dense_tensor avg_bond_dns;
 		const ct_long dim[3] = { dim_bond12_state, dim_bond12_op, dim_bond12_state };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim, &avg_bond_dns);
-		if (read_hdf5_dataset(file, "avg12", hdf5_dcomplex_id, avg_bond_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim, &avg_bond_dns);
+		if (read_hdf5_dense_tensor_data(file, "avg12", &avg_bond_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -703,8 +729,8 @@ char* test_bug_flow_update_connecting_tensor()
 		// read dense tensor from disk
 		struct dense_tensor avg_bond_dns;
 		const ct_long dim[3] = { dim_bond23_state, dim_bond23_op, dim_bond23_state };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim, &avg_bond_dns);
-		if (read_hdf5_dataset(file, "avg23", hdf5_dcomplex_id, avg_bond_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim, &avg_bond_dns);
+		if (read_hdf5_dense_tensor_data(file, "avg23", &avg_bond_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -727,8 +753,8 @@ char* test_bug_flow_update_connecting_tensor()
 		// read dense tensor from disk
 		struct dense_tensor env_parent_dns;
 		const ct_long dim[3] = { dim_bond24_state, dim_bond24_op, dim_bond24_state };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim, &env_parent_dns);
-		if (read_hdf5_dataset(file, "env_parent", hdf5_dcomplex_id, env_parent_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim, &env_parent_dns);
+		if (read_hdf5_dense_tensor_data(file, "env_parent", &env_parent_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -759,8 +785,8 @@ char* test_bug_flow_update_connecting_tensor()
 			return "obtaining dimensions of reference tensor failed";
 		}
 		const ct_long dim[5] = { dim_file[0], dim_file[1], dim_file[2], dim_file[3], dim_file[4] };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 5, dim, &c1_ref);
-		if (read_hdf5_dataset(file, "c1", hdf5_dcomplex_id, c1_ref.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 5, dim, &c1_ref);
+		if (read_hdf5_dense_tensor_data(file, "c1", &c1_ref) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 	}
@@ -791,12 +817,23 @@ char* test_bug_flow_update_connecting_tensor()
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_bug_tree_time_step()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_bug_tree_time_step.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_bug_tree_time_step failed";
@@ -867,7 +904,7 @@ char* test_bug_tree_time_step()
 		}
 
 		struct ttno_assembly assembly;
-		construct_bose_hubbard_1d_ttno_assembly(nsites_physical, d, th, u, mu, &topology, &assembly);
+		construct_bose_hubbard_1d_ttno_assembly(CT_GPU_CTX_ARG(ctx) nsites_physical, d, th, u, mu, &topology, &assembly);
 		if (!ttno_graph_is_consistent(&assembly.graph)) {
 			return "constructed TTNO graph is inconsistent";
 		}
@@ -914,7 +951,7 @@ char* test_bug_tree_time_step()
 			}
 		}
 
-		allocate_ttns(CT_DOUBLE_COMPLEX, nsites_physical, &topology, d_list, hamiltonian.symm, qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, &state);
+		allocate_ttns(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites_physical, &topology, d_list, hamiltonian.symm, qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, &state);
 
 		if (!ttns_is_consistent(&state)) {
 			return "internal TTNS consistency check failed";
@@ -941,10 +978,10 @@ char* test_bug_tree_time_step()
 		for (int l = 0; l < nsites; l++)
 		{
 			struct dense_tensor a_dns;
-			allocate_dense_tensor(state.a[l].dtype, state.a[l].ndim, state.a[l].dim_logical, &a_dns);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) state.a[l].dtype, state.a[l].ndim, state.a[l].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "a%i_init", l);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &a_dns) < 0) {
 				return "reading tensor entries from disk failed";
 			}
 
@@ -993,9 +1030,9 @@ char* test_bug_tree_time_step()
 	// read reference vector from disk
 	struct dense_tensor vec_ref;
 	ct_long dim_vec_ref[2] = { ipow(d, nsites_physical), 1 };  // include (dummy) auxiliary second dimension
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim_vec_ref, &vec_ref);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim_vec_ref, &vec_ref);
 	// read values from disk
-	if (read_hdf5_dataset(file, "y", hdf5_dcomplex_id, vec_ref.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "y", &vec_ref) < 0) {
 		return "reading vector entries from disk failed";
 	}
 
@@ -1011,6 +1048,10 @@ char* test_bug_tree_time_step()
 
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

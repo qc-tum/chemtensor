@@ -3,6 +3,7 @@
 #include "ttns.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -10,6 +11,13 @@
 
 char* test_ttns_vdot()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of physical and branching lattice sites
 	const int nsites_physical  = 5;
 	const int nsites_branching = 3;
@@ -73,8 +81,8 @@ char* test_ttns_vdot()
 	const qnumber qnum_sector = 3;
 
 	struct ttns chi, psi;
-	construct_random_ttns(CT_SINGLE_COMPLEX, nsites_physical, &topology, d, symm, qsite, qnum_sector, 13, &rng_state, &chi);
-	construct_random_ttns(CT_SINGLE_COMPLEX, nsites_physical, &topology, d, symm, qsite, qnum_sector, 17, &rng_state, &psi);
+	construct_random_ttns(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites_physical, &topology, d, symm, qsite, qnum_sector, 13, &rng_state, &chi);
+	construct_random_ttns(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites_physical, &topology, d, symm, qsite, qnum_sector, 17, &rng_state, &psi);
 
 	if (!ttns_is_consistent(&chi) || !ttns_is_consistent(&psi)) {
 		return "internal TTNS consistency check failed";
@@ -127,7 +135,7 @@ char* test_ttns_vdot()
 		assert(t_vdot_ref.nelem == 1);
 		assert(t_vdot_ref.nblocks == 1);
 
-		s_ref = *((scomplex*)t_vdot_ref.data);
+		block_sparse_tensor_copy_to_host(&t_vdot_ref, &s_ref);
 
 		delete_block_sparse_tensor(&t_vdot_ref);
 		delete_block_sparse_tensor(&chi_vec_conj);
@@ -149,6 +157,10 @@ char* test_ttns_vdot()
 	delete_ttns(&psi);
 	delete_ttns(&chi);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
@@ -160,7 +172,12 @@ char* test_ttns_orthonormalize_qr()
 		return "'H5Fopen' in test_ttns_orthonormalize_qr failed";
 	}
 
-	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of physical and branching lattice sites
 	const int nsites_physical  = 7;
@@ -262,22 +279,16 @@ char* test_ttns_orthonormalize_qr()
 			}
 		}
 
-		allocate_ttns(CT_SINGLE_COMPLEX, nsites_physical, &topology, d, symm, (const qnumber**)qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, &ttns_ref);
+		allocate_ttns(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites_physical, &topology, d, symm, (const qnumber**)qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, &ttns_ref);
 
 		// read TTNS tensors from disk
 		for (int l = 0; l < nsites; l++)
 		{
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(ttns_ref.a[l].dtype, ttns_ref.a[l].ndim, ttns_ref.a[l].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "a%i", l);
-			if (read_hdf5_dataset(file, varname, hdf5_scomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &ttns_ref.a[l]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &ttns_ref.a[l]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!ttns_is_consistent(&ttns_ref)) {
@@ -351,7 +362,10 @@ char* test_ttns_orthonormalize_qr()
 	delete_block_sparse_tensor(&vec_ref);
 	delete_ttns(&ttns_ref);
 
-	H5Tclose(hdf5_scomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -365,7 +379,12 @@ char* test_ttns_compress()
 		return "'H5Fopen' in test_mps_compress failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of physical and branching lattice sites
 	const int nsites_physical  = 8;
@@ -471,22 +490,16 @@ char* test_ttns_compress()
 	for (int j = 0; j < 2; j++)  // determines compression tolerance
 	{
 		struct ttns ttns;
-		allocate_ttns(CT_DOUBLE_COMPLEX, nsites_physical, &topology, d, symm, (const qnumber**)qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, &ttns);
+		allocate_ttns(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites_physical, &topology, d, symm, (const qnumber**)qsite, qnum_sector, dim_bonds, (const qnumber**)qbonds, &ttns);
 
 		// read TTNS tensors from disk
 		for (int l = 0; l < nsites; l++)
 		{
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(ttns.a[l].dtype, ttns.a[l].ndim, ttns.a[l].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "a%i", l);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &ttns.a[l]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &ttns.a[l]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!ttns_is_consistent(&ttns)) {
@@ -547,7 +560,10 @@ char* test_ttns_compress()
 	ct_free(qsite);
 	ct_free(d);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;

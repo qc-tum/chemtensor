@@ -3,6 +3,7 @@
 #include "mps.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -10,6 +11,13 @@
 
 char* test_copy_mps()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const ct_long nsites = 7;
 	// local physical dimension
@@ -26,7 +34,7 @@ char* test_copy_mps()
 	struct mps src;
 	const ct_long max_vdim = 16;
 	const qnumber qnum_sector = 1;
-	construct_random_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, qnum_sector, max_vdim, &rng_state, &src);
+	construct_random_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, qnum_sector, max_vdim, &rng_state, &src);
 
 	struct mps dst;
 	copy_mps(&src, &dst);
@@ -38,6 +46,10 @@ char* test_copy_mps()
 	delete_mps(&dst);
 	delete_mps(&src);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
@@ -48,6 +60,13 @@ char* test_mps_vdot()
 	if (file < 0) {
 		return "'H5Fopen' in test_mps_vdot failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
@@ -92,23 +111,16 @@ char* test_mps_vdot()
 	}
 
 	struct mps psi;
-	allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_psi, (const qnumber**)qbonds_psi, &psi);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_psi, (const qnumber**)qbonds_psi, &psi);
 
 	// read MPS tensors from disk
 	for (int i = 0; i < nsites; i++)
 	{
-		// read dense tensors from disk
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(psi.a[i].dtype, psi.a[i].ndim, psi.a[i].dim_logical, &a_dns);
 		char varname[1024];
 		sprintf(varname, "psi_a%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
 			return "reading tensor entries from disk failed";
 		}
-
-		dense_to_block_sparse_tensor_entries(&a_dns, &psi.a[i]);
-
-		delete_dense_tensor(&a_dns);
 	}
 
 	if (!mps_is_consistent(&psi)) {
@@ -116,23 +128,16 @@ char* test_mps_vdot()
 	}
 
 	struct mps chi;
-	allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_chi, (const qnumber**)qbonds_chi, &chi);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_chi, (const qnumber**)qbonds_chi, &chi);
 
 	// read MPS tensors from disk
 	for (int i = 0; i < nsites; i++)
 	{
-		// read dense tensors from disk
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(chi.a[i].dtype, chi.a[i].ndim, chi.a[i].dim_logical, &a_dns);
 		char varname[1024];
 		sprintf(varname, "chi_a%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_block_sparse_tensor_data(file, varname, &chi.a[i]) < 0) {
 			return "reading tensor entries from disk failed";
 		}
-
-		dense_to_block_sparse_tensor_entries(&a_dns, &chi.a[i]);
-
-		delete_dense_tensor(&a_dns);
 	}
 
 	if (!mps_is_consistent(&chi)) {
@@ -164,6 +169,10 @@ char* test_mps_vdot()
 	ct_free(qbonds_psi);
 	ct_free(qsite);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
 
@@ -173,6 +182,13 @@ char* test_mps_vdot()
 
 char* test_mps_add()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const ct_long d = 3;
 	const int nsites_list[] = { 1, 3, 5, 8, 12 };
 
@@ -220,8 +236,8 @@ char* test_mps_add()
 
 			struct mps chi, psi;
 			const ct_long max_vdim = 16;
-			construct_random_mps(CT_DOUBLE_COMPLEX, nsites, d, isymm, qsite, qnum_sector, max_vdim, &rng_state, &chi);
-			construct_random_mps(CT_DOUBLE_COMPLEX, nsites, d, isymm, qsite, qnum_sector, max_vdim, &rng_state, &psi);
+			construct_random_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, isymm, qsite, qnum_sector, max_vdim, &rng_state, &chi);
+			construct_random_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, isymm, qsite, qnum_sector, max_vdim, &rng_state, &psi);
 
 			// perform logical addition
 			struct mps res;
@@ -259,6 +275,10 @@ char* test_mps_add()
 		}
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
@@ -270,7 +290,12 @@ char* test_mps_orthonormalize_qr()
 		return "'H5Fopen' in test_mps_orthonormalize_qr failed";
 	}
 
-	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of lattice sites
 	const int nsites = 6;
@@ -302,23 +327,16 @@ char* test_mps_orthonormalize_qr()
 	for (int m = 0; m < 2; m++)
 	{
 		struct mps mps;
-		allocate_mps(CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &mps);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &mps);
 
 		// read MPS tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(mps.a[i].dtype, mps.a[i].ndim, mps.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_scomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &mps.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &mps.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mps_is_consistent(&mps)) {
@@ -396,7 +414,10 @@ char* test_mps_orthonormalize_qr()
 	ct_free(qbonds);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_scomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -410,7 +431,12 @@ char* test_mps_compress()
 		return "'H5Fopen' in test_mps_compress failed";
 	}
 
-	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of lattice sites
 	const int nsites = 6;
@@ -446,23 +472,16 @@ char* test_mps_compress()
 		for (int m = 0; m < 2; m++)
 		{
 			struct mps mps;
-			allocate_mps(CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &mps);
+			allocate_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &mps);
 
 			// read MPS tensors from disk
 			for (int i = 0; i < nsites; i++)
 			{
-				// read dense tensors from disk
-				struct dense_tensor a_dns;
-				allocate_dense_tensor(mps.a[i].dtype, mps.a[i].ndim, mps.a[i].dim_logical, &a_dns);
 				char varname[1024];
 				sprintf(varname, "a%i", i);
-				if (read_hdf5_dataset(file, varname, hdf5_scomplex_id, a_dns.data) < 0) {
+				if (read_hdf5_block_sparse_tensor_data(file, varname, &mps.a[i]) < 0) {
 					return "reading tensor entries from disk failed";
 				}
-
-				dense_to_block_sparse_tensor_entries(&a_dns, &mps.a[i]);
-
-				delete_dense_tensor(&a_dns);
 			}
 
 			if (!mps_is_consistent(&mps)) {
@@ -553,7 +572,10 @@ char* test_mps_compress()
 	ct_free(qbonds);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_scomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -566,6 +588,13 @@ char* test_mps_split_tensor_svd()
 	if (file < 0) {
 		return "'H5Fopen' in test_mps_split_tensor_svd failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// local physical dimensions
 	const ct_long d[2] = { 4, 5 };
@@ -613,8 +642,8 @@ char* test_mps_split_tensor_svd()
 
 	// read dense tensor from disk
 	struct dense_tensor a_pair_dns;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 3, dim, &a_pair_dns);
-	if (read_hdf5_dataset(file, "a_pair", H5T_NATIVE_DOUBLE, a_pair_dns.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 3, dim, &a_pair_dns);
+	if (read_hdf5_dense_tensor_data(file, "a_pair", &a_pair_dns) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -633,8 +662,8 @@ char* test_mps_split_tensor_svd()
 	}
 
 	struct dense_tensor a_mrg_ref;
-	allocate_dense_tensor(CT_DOUBLE_REAL, 3, dim, &a_mrg_ref);
-	if (read_hdf5_dataset(file, "a_mrg", H5T_NATIVE_DOUBLE, a_mrg_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 3, dim, &a_mrg_ref);
+	if (read_hdf5_dense_tensor_data(file, "a_mrg", &a_mrg_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -685,6 +714,10 @@ char* test_mps_split_tensor_svd()
 	}
 	ct_free(qsite_flat);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -698,7 +731,12 @@ char* test_mps_to_statevector()
 		return "'H5Fopen' in test_mps_to_statevector failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of lattice sites
 	const int nsites = 5;
@@ -728,23 +766,16 @@ char* test_mps_to_statevector()
 	}
 
 	struct mps mps;
-	allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &mps);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &mps);
 
 	// read MPS tensors from disk
 	for (int i = 0; i < nsites; i++)
 	{
-		// read dense tensors from disk
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(mps.a[i].dtype, mps.a[i].ndim, mps.a[i].dim_logical, &a_dns);
 		char varname[1024];
 		sprintf(varname, "a%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_block_sparse_tensor_data(file, varname, &mps.a[i]) < 0) {
 			return "reading tensor entries from disk failed";
 		}
-
-		dense_to_block_sparse_tensor_entries(&a_dns, &mps.a[i]);
-
-		delete_dense_tensor(&a_dns);
 	}
 
 	if (!mps_is_consistent(&mps)) {
@@ -764,8 +795,8 @@ char* test_mps_to_statevector()
 	// read reference state vector from disk
 	struct dense_tensor vec_ref;
 	const ct_long dim_vec_ref[3] = { 1, ipow(d, nsites), 1 };  // include dummy virtual bond dimensions
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim_vec_ref, &vec_ref);
-	if (read_hdf5_dataset(file, "vec", hdf5_dcomplex_id, vec_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim_vec_ref, &vec_ref);
+	if (read_hdf5_dense_tensor_data(file, "vec", &vec_ref) < 0) {
 		return "reading state vector entries from disk failed";
 	}
 
@@ -784,7 +815,10 @@ char* test_mps_to_statevector()
 	ct_free(qbonds);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -793,6 +827,13 @@ char* test_mps_to_statevector()
 
 char* test_save_mps()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	 // number of lattice sites
 	const ct_long nsites = 7;
 	// local physical dimension
@@ -808,7 +849,7 @@ char* test_save_mps()
 	struct mps mps;
 	const ct_long max_vdim = 14;
 	const qnumber qnum_sector = 1;
-	construct_random_mps(CT_SINGLE_COMPLEX, nsites, d, symm, qsite, qnum_sector, max_vdim, &rng_state, &mps);
+	construct_random_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, d, symm, qsite, qnum_sector, max_vdim, &rng_state, &mps);
 	if (mps_norm(&mps) == 0) {
 		return "requiring a non-zero MPS";
 	}
@@ -820,7 +861,7 @@ char* test_save_mps()
 	}
 
 	struct mps loaded;
-	if (load_mps(filename, &loaded) < 0) {
+	if (load_mps(CT_GPU_CTX_ARG(ctx) filename, &loaded) < 0) {
 		return "loading MPS from an HDF5 file failed";
 	}
 
@@ -830,6 +871,10 @@ char* test_save_mps()
 
 	delete_mps(&mps);
 	delete_mps(&loaded);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

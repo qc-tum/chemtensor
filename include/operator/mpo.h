@@ -50,13 +50,13 @@ struct mpo
 
 // allocation and construction
 
-void allocate_mpo(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mpo* mpo);
+void allocate_mpo(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mpo* mpo);
 
 void mpo_from_assembly(const struct mpo_assembly* assembly, struct mpo* mpo);
 
 void delete_mpo(struct mpo* mpo);
 
-void construct_random_mpo(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qbond_left, const qnumber qbond_right, const ct_long max_vdim, struct rng_state* rng_state, struct mpo* mpo);
+void construct_random_mpo(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qbond_left, const qnumber qbond_right, const ct_long max_vdim, struct rng_state* rng_state, struct mpo* mpo);
 
 bool mpo_is_consistent(const struct mpo* mpo);
 

@@ -9,6 +9,39 @@
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Determine the retained bond indices for the singular values 's' (a real vector, also in GPU memory if GPU support is enabled),
+/// based on the specified tolerance and maximum bond dimension (see 'retained_bond_indices').
+///
+static void retained_bond_indices_singular_values(const struct dense_tensor* s, const double tol, const bool relative_thresh, const ct_long max_vdim,
+	struct index_list* retained, struct trunc_info* info)
+{
+	assert(s->ndim == 1);
+	assert(s->dtype == CT_SINGLE_REAL || s->dtype == CT_DOUBLE_REAL);
+
+	// singular values in host memory, converted to double format
+	double* sigma = ct_malloc(s->dim[0] * sizeof(double));
+	if (s->dtype == CT_DOUBLE_REAL)
+	{
+		dense_tensor_copy_to_host(s, sigma);
+	}
+	else
+	{
+		float* sdata = ct_malloc(s->dim[0] * sizeof(float));
+		dense_tensor_copy_to_host(s, sdata);
+		for (ct_long i = 0; i < s->dim[0]; i++) {
+			sigma[i] = (double)sdata[i];
+		}
+		ct_free(sdata);
+	}
+
+	retained_bond_indices(sigma, s->dim[0], tol, relative_thresh, max_vdim, retained, info);
+
+	ct_free(sigma);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Split a block-sparse matrix by singular value decomposition,
 /// and truncate small singular values based on the specified tolerance and maximum bond dimension.
 ///
@@ -27,25 +60,7 @@ int split_block_sparse_matrix_svd(const struct block_sparse_tensor* restrict a,
 
 	// determine retained bond indices
 	struct index_list retained;
-	if (s.dtype == CT_DOUBLE_REAL)
-	{
-		retained_bond_indices(s.data, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
-	}
-	else
-	{
-		assert(s.dtype == CT_SINGLE_REAL);
-
-		// temporarily convert singular values to double format
-		const float* sdata = s.data;
-		double* sigma = ct_malloc(s.dim[0] * sizeof(double));
-		for (ct_long i = 0; i < s.dim[0]; i++) {
-			sigma[i] = (double)sdata[i];
-		}
-
-		retained_bond_indices(sigma, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
-
-		ct_free(sigma);
-	}
+	retained_bond_indices_singular_values(&s, tol, relative_thresh, max_vdim, &retained, info);
 
 	if (retained.num == 0)
 	{
@@ -60,7 +75,7 @@ int split_block_sparse_matrix_svd(const struct block_sparse_tensor* restrict a,
 		// dummy singular value vector with a single entry 0
 		struct dense_tensor s_zero;
 		const ct_long sdim[1] = { 1 };
-		allocate_zero_dense_tensor(s.dtype, 1, sdim, &s_zero);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(s.ctx) s.dtype, 1, sdim, &s_zero);
 		delete_dense_tensor(&s);
 
 		if (svd_distr == SVD_DISTR_LEFT)
@@ -158,25 +173,7 @@ int split_block_sparse_matrix_svd_isometry(const struct block_sparse_tensor* res
 
 	// determine retained bond indices
 	struct index_list retained;
-	if (s.dtype == CT_DOUBLE_REAL)
-	{
-		retained_bond_indices(s.data, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
-	}
-	else
-	{
-		assert(s.dtype == CT_SINGLE_REAL);
-
-		// temporarily convert singular values to double format
-		const float* sdata = s.data;
-		double* sigma = ct_malloc(s.dim[0] * sizeof(double));
-		for (ct_long i = 0; i < s.dim[0]; i++) {
-			sigma[i] = (double)sdata[i];
-		}
-
-		retained_bond_indices(sigma, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
-
-		ct_free(sigma);
-	}
+	retained_bond_indices_singular_values(&s, tol, relative_thresh, max_vdim, &retained, info);
 
 	delete_dense_tensor(&s);
 

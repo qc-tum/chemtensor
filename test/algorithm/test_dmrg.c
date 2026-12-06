@@ -4,16 +4,22 @@
 #include "chain_ops.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_dmrg_singlesite()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_dmrg_singlesite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_dmrg_singlesite failed";
 	}
-
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
 	// number of lattice sites
 	const int nsites = 7;
@@ -50,7 +56,7 @@ char* test_dmrg_singlesite()
 			}
 		}
 
-		allocate_mpo(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
+		allocate_mpo(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
 
 		for (int i = 0; i < nsites + 1; i++)
 		{
@@ -62,18 +68,11 @@ char* test_dmrg_singlesite()
 		// read MPO tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(hamiltonian.a[i].dtype, hamiltonian.a[i].ndim, hamiltonian.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "h_a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &hamiltonian.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &hamiltonian.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mpo_is_consistent(&hamiltonian)) {
@@ -102,7 +101,7 @@ char* test_dmrg_singlesite()
 			}
 		}
 
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
 
 		for (int i = 0; i < nsites + 1; i++)
 		{
@@ -114,18 +113,11 @@ char* test_dmrg_singlesite()
 		// read MPS tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(psi.a[i].dtype, psi.a[i].ndim, psi.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "psi_start_a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &psi.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mps_is_consistent(&psi)) {
@@ -184,7 +176,7 @@ char* test_dmrg_singlesite()
 			}
 		}
 
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
 
 		for (int i = 0; i < nsites + 1; i++)
 		{
@@ -196,18 +188,11 @@ char* test_dmrg_singlesite()
 		// read MPS tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(psi_ref.a[i].dtype, psi_ref.a[i].ndim, psi_ref.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "psi_a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi_ref.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &psi_ref.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mps_is_consistent(&psi_ref)) {
@@ -229,8 +214,11 @@ char* test_dmrg_singlesite()
 	delete_mpo(&hamiltonian);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }
@@ -238,12 +226,17 @@ char* test_dmrg_singlesite()
 
 char* test_dmrg_twosite()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_dmrg_twosite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_dmrg_twosite failed";
 	}
-
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
 	// number of lattice sites
 	const int nsites = 6;
@@ -280,7 +273,7 @@ char* test_dmrg_twosite()
 			}
 		}
 
-		allocate_mpo(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
+		allocate_mpo(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
 
 		for (int i = 0; i < nsites + 1; i++)
 		{
@@ -292,18 +285,11 @@ char* test_dmrg_twosite()
 		// read MPO tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(hamiltonian.a[i].dtype, hamiltonian.a[i].ndim, hamiltonian.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "h_a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &hamiltonian.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &hamiltonian.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mpo_is_consistent(&hamiltonian)) {
@@ -332,7 +318,7 @@ char* test_dmrg_twosite()
 			}
 		}
 
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
 
 		for (int i = 0; i < nsites + 1; i++)
 		{
@@ -344,18 +330,11 @@ char* test_dmrg_twosite()
 		// read MPS tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(psi.a[i].dtype, psi.a[i].ndim, psi.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "psi_start_a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &psi.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mps_is_consistent(&psi)) {
@@ -417,7 +396,7 @@ char* test_dmrg_twosite()
 			}
 		}
 
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
 
 		for (int i = 0; i < nsites + 1; i++)
 		{
@@ -429,18 +408,11 @@ char* test_dmrg_twosite()
 		// read MPS tensors from disk
 		for (int i = 0; i < nsites; i++)
 		{
-			// read dense tensors from disk
-			struct dense_tensor a_dns;
-			allocate_dense_tensor(psi_ref.a[i].dtype, psi_ref.a[i].ndim, psi_ref.a[i].dim_logical, &a_dns);
 			char varname[1024];
 			sprintf(varname, "psi_a%i", i);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, a_dns.data) < 0) {
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi_ref.a[i]) < 0) {
 				return "reading tensor entries from disk failed";
 			}
-
-			dense_to_block_sparse_tensor_entries(&a_dns, &psi_ref.a[i]);
-
-			delete_dense_tensor(&a_dns);
 		}
 
 		if (!mps_is_consistent(&psi_ref)) {
@@ -462,8 +434,11 @@ char* test_dmrg_twosite()
 	delete_mpo(&hamiltonian);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

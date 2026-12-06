@@ -34,17 +34,21 @@ struct dense_tensor
 
 // allocation and construction
 
-void allocate_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
+void allocate_dense_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
 
-void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
+void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
 
-void allocate_empty_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
+void allocate_empty_dense_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t);
 
 void delete_dense_tensor(struct dense_tensor* t);
 
 void delete_empty_dense_tensor(struct dense_tensor* t);
 
 void copy_dense_tensor(const struct dense_tensor* src, struct dense_tensor* dst);
+
+int dense_tensor_copy_to_host(const struct dense_tensor* t, void* data);
+
+int dense_tensor_copy_from_host(const void* data, struct dense_tensor* t);
 
 
 //________________________________________________________________________________________________________________________

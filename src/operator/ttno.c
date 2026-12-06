@@ -61,7 +61,7 @@ void ttno_assembly_cast_dtype(struct ttno_assembly* assembly, const enum numeric
 ///
 /// \brief Allocate memory for a tree tensor network operator. 'dim_bonds' and 'qbonds' are indexed by site index tuples (i, j) with i < j.
 ///
-void allocate_ttno(const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct ttno* ttno)
+void allocate_ttno(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct ttno* ttno)
 {
 	assert(nsites_physical >= 1);
 	assert(nsites_physical <= topology->num_nodes);
@@ -139,11 +139,69 @@ void allocate_ttno(const enum numeric_type dtype, const int nsites_physical, con
 			assert(site_info_set);
 		}
 
-		allocate_block_sparse_tensor(dtype, ndim, dim, symm, axis_dir, qnums, &ttno->a[l]);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) dtype, ndim, dim, symm, axis_dir, qnums, &ttno->a[l]);
 
 		ct_free(qnums);
 		ct_free(axis_dir);
 		ct_free(dim);
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Add the 'nentries' entries of the local operator 'op_data' to the array 'al_data', starting at 'offset'
+/// and advancing by 'stride' for each entry. Both arrays reside in host memory.
+///
+static void ttno_add_local_operator_entries(const enum numeric_type dtype, const ct_long nentries, const void* restrict op_data, const ct_long stride, ct_long offset, void* restrict al_data)
+{
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:
+		{
+			float* al = al_data;
+			const float* op = op_data;
+			for (ct_long j = 0; j < nentries; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		case CT_DOUBLE_REAL:
+		{
+			double* al = al_data;
+			const double* op = op_data;
+			for (ct_long j = 0; j < nentries; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		case CT_SINGLE_COMPLEX:
+		{
+			scomplex* al = al_data;
+			const scomplex* op = op_data;
+			for (ct_long j = 0; j < nentries; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		case CT_DOUBLE_COMPLEX:
+		{
+			dcomplex* al = al_data;
+			const dcomplex* op = op_data;
+			for (ct_long j = 0; j < nentries; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		default:
+		{
+			// unknown data type
+			assert(false);
+		}
 	}
 }
 
@@ -204,8 +262,13 @@ void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno)
 			}
 		}
 		struct dense_tensor a_loc;
-		allocate_zero_dense_tensor(assembly->dtype, ndim_a_loc, dim_a_loc, &a_loc);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(assembly->opmap[0].ctx) assembly->dtype, ndim_a_loc, dim_a_loc, &a_loc);
 		ct_free(dim_a_loc);
+		#ifdef CT_ENABLE_GPU
+		// accumulate entries in host memory and upload them once afterwards
+		void* al_host = ct_calloc(dense_tensor_num_elements(&a_loc), sizeof_numeric_type(a_loc.dtype));
+		void* op_host = ct_malloc(d * d * sizeof_numeric_type(a_loc.dtype));
+		#endif
 
 		for (int n = 0; n < assembly->graph.num_edges[l]; n++)
 		{
@@ -227,59 +290,27 @@ void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno)
 				index_start[k < l ? i : i + offset_phys] = edge->vids[i];
 				assert(0 <= edge->vids[i] && edge->vids[i] < a_loc.dim[k < l ? i : i + offset_phys]);
 			}
-			ct_long offset = tensor_index_to_offset(a_loc.ndim, a_loc.dim, index_start);
+			const ct_long offset = tensor_index_to_offset(a_loc.ndim, a_loc.dim, index_start);
 			ct_free(index_start);
-			switch (a_loc.dtype)
-			{
-				case CT_SINGLE_REAL:
-				{
-					float* al_data = a_loc.data;
-					const float* op_data = op.data;
-					for (ct_long j = 0; j < op.dim[0]*op.dim[1]; j++, offset += stride_trail)
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				case CT_DOUBLE_REAL:
-				{
-					double* al_data = a_loc.data;
-					const double* op_data = op.data;
-					for (ct_long j = 0; j < op.dim[0]*op.dim[1]; j++, offset += stride_trail)
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				case CT_SINGLE_COMPLEX:
-				{
-					scomplex* al_data = a_loc.data;
-					const scomplex* op_data = op.data;
-					for (ct_long j = 0; j < op.dim[0]*op.dim[1]; j++, offset += stride_trail)
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				case CT_DOUBLE_COMPLEX:
-				{
-					dcomplex* al_data = a_loc.data;
-					const dcomplex* op_data = op.data;
-					for (ct_long j = 0; j < op.dim[0]*op.dim[1]; j++, offset += stride_trail)
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				default:
-				{
-					// unknown data type
-					assert(false);
-				}
+			#ifndef CT_ENABLE_GPU
+			ttno_add_local_operator_entries(a_loc.dtype, op.dim[0]*op.dim[1], op.data, stride_trail, offset, a_loc.data);
+			#else
+			if (dense_tensor_copy_to_host(&op, op_host) < 0) {
+				logerror("copying local operator to host memory in 'ttno_from_assembly' failed\n");
 			}
+			ttno_add_local_operator_entries(a_loc.dtype, op.dim[0]*op.dim[1], op_host, stride_trail, offset, al_host);
+			#endif
 
 			delete_dense_tensor(&op);
 		}
+
+		#ifdef CT_ENABLE_GPU
+		if (dense_tensor_copy_from_host(al_host, &a_loc) < 0) {
+			logerror("copying TTNO tensor entries to GPU memory in 'ttno_from_assembly' failed\n");
+		}
+		ct_free(op_host);
+		ct_free(al_host);
+		#endif
 
 		// note: entries not adhering to the quantum number sparsity pattern are ignored
 		qnumber** qnums = ct_calloc(assembly->graph.topology.num_neighbors[l] + offset_phys, sizeof(qnumber*));
@@ -364,7 +395,7 @@ static inline int edge_to_bond_index(const int nsites, const int i, const int j)
 ///
 /// \brief Construct a tree tensor network operator with random normal tensor entries, given a maximum virtual bond dimension.
 ///
-void construct_random_ttno(const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long max_vdim, struct rng_state* rng_state, struct ttno* ttno)
+void construct_random_ttno(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites_physical, const struct abstract_graph* topology, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long max_vdim, struct rng_state* rng_state, struct ttno* ttno)
 {
 	assert(nsites_physical >= 1);
 	assert(nsites_physical <= topology->num_nodes);
@@ -448,7 +479,7 @@ void construct_random_ttno(const enum numeric_type dtype, const int nsites_physi
 
 	ct_free(sd);
 
-	allocate_ttno(dtype, nsites_physical, topology, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, ttno);
+	allocate_ttno(CT_GPU_CTX_ARG(ctx) dtype, nsites_physical, topology, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, ttno);
 
 	for (int l = 0; l < nsites * nsites; l++) {
 		if (qbonds[l] != NULL) {
@@ -581,6 +612,14 @@ bool ttno_is_consistent(const struct ttno* ttno)
 	// verify tree topology
 	if (!abstract_graph_is_connected_tree(&ttno->topology)) {
 		return false;
+	}
+
+	// individual tensors must be internally consistent
+	for (int l = 0; l < nsites; l++)
+	{
+		if (!block_sparse_tensor_is_consistent(&ttno->a[l])) {
+			return false;
+		}
 	}
 
 	struct ttno_tensor_axis_desc** axis_desc = ct_malloc(nsites * sizeof(struct ttno_tensor_axis_desc*));

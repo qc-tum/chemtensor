@@ -3,6 +3,7 @@
 #include "tdvp.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 //________________________________________________________________________________________________________________________
@@ -29,30 +30,15 @@ static inline int read_qbonds(const hid_t file, const char* prefix, const int ns
 }
 
 
-//________________________________________________________________________________________________________________________
-///
-/// \brief Read the entries of block-sparse tensors (stored as dense tensors) with variable name prefix 'prefix' from disk.
-///
-static inline int read_block_sparse_tensors(const hid_t file, const char* prefix, const hid_t hdf5_dtype, const int nsites, struct block_sparse_tensor* a)
-{
-	for (int i = 0; i < nsites; i++)
-	{
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(a[i].dtype, a[i].ndim, a[i].dim_logical, &a_dns);
-		char varname[1024];
-		sprintf(varname, "%s_a%i", prefix, i);
-		if (read_hdf5_dataset(file, varname, hdf5_dtype, a_dns.data) < 0) {
-			return -1;
-		}
-		dense_to_block_sparse_tensor_entries(&a_dns, &a[i]);
-		delete_dense_tensor(&a_dns);
-	}
-	return 0;
-}
-
-
 char* test_tdvp_singlesite()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_tdvp_singlesite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_tdvp_singlesite failed";
@@ -82,15 +68,20 @@ char* test_tdvp_singlesite()
 		if (read_qbonds(file, "h", nsites, dim_bonds, qbonds) < 0) {
 			return "reading virtual bond quantum numbers of Hamiltonian from disk failed";
 		}
-		allocate_mpo(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
+		allocate_mpo(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
 		for (int i = 0; i < nsites + 1; i++) {
 			ct_free(qbonds[i]);
 		}
 		ct_free(qbonds);
 		ct_free(dim_bonds);
 
-		if (read_block_sparse_tensors(file, "h", hdf5_dcomplex_id, nsites, hamiltonian.a) < 0) {
-			return "reading MPO tensor entries from disk failed";
+		for (int i = 0; i < nsites; i++)
+		{
+			char varname[1024];
+			sprintf(varname, "h_a%i", i);
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &hamiltonian.a[i]) < 0) {
+				return "reading MPO tensor entries from disk failed";
+			}
 		}
 		if (!mpo_is_consistent(&hamiltonian)) {
 			return "internal MPO consistency check failed";
@@ -105,15 +96,20 @@ char* test_tdvp_singlesite()
 		if (read_qbonds(file, "psi_start", nsites, dim_bonds, qbonds) < 0) {
 			return "reading initial MPS from disk failed";
 		}
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
 		for (int i = 0; i < nsites + 1; i++) {
 			ct_free(qbonds[i]);
 		}
 		ct_free(qbonds);
 		ct_free(dim_bonds);
 
-		if (read_block_sparse_tensors(file, "psi_start", hdf5_dcomplex_id, nsites, psi.a) < 0) {
-			return "reading MPS tensor entries from disk failed";
+		for (int i = 0; i < nsites; i++)
+		{
+			char varname[1024];
+			sprintf(varname, "psi_start_a%i", i);
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
+				return "reading MPS tensor entries from disk failed";
+			}
 		}
 		if (!mps_is_consistent(&psi)) {
 			return "internal MPS consistency check failed";
@@ -153,15 +149,20 @@ char* test_tdvp_singlesite()
 		if (read_qbonds(file, "psi", nsites, dim_bonds, qbonds) < 0) {
 			return "reading time-evolved reference MPS from disk failed";
 		}
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
 		for (int i = 0; i < nsites + 1; i++) {
 			ct_free(qbonds[i]);
 		}
 		ct_free(qbonds);
 		ct_free(dim_bonds);
 
-		if (read_block_sparse_tensors(file, "psi", hdf5_dcomplex_id, nsites, psi_ref.a) < 0) {
-			return "reading MPS tensor entries from disk failed";
+		for (int i = 0; i < nsites; i++)
+		{
+			char varname[1024];
+			sprintf(varname, "psi_a%i", i);
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi_ref.a[i]) < 0) {
+				return "reading MPS tensor entries from disk failed";
+			}
 		}
 		if (!mps_is_consistent(&psi_ref)) {
 			return "internal MPS consistency check failed";
@@ -183,12 +184,23 @@ char* test_tdvp_singlesite()
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_tdvp_twosite()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_tdvp_twosite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_tdvp_twosite failed";
@@ -218,15 +230,20 @@ char* test_tdvp_twosite()
 		if (read_qbonds(file, "h", nsites, dim_bonds, qbonds) < 0) {
 			return "reading virtual bond quantum numbers of Hamiltonian from disk failed";
 		}
-		allocate_mpo(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
+		allocate_mpo(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &hamiltonian);
 		for (int i = 0; i < nsites + 1; i++) {
 			ct_free(qbonds[i]);
 		}
 		ct_free(qbonds);
 		ct_free(dim_bonds);
 
-		if (read_block_sparse_tensors(file, "h", hdf5_dcomplex_id, nsites, hamiltonian.a) < 0) {
-			return "reading MPO tensor entries from disk failed";
+		for (int i = 0; i < nsites; i++)
+		{
+			char varname[1024];
+			sprintf(varname, "h_a%i", i);
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &hamiltonian.a[i]) < 0) {
+				return "reading MPO tensor entries from disk failed";
+			}
 		}
 		if (!mpo_is_consistent(&hamiltonian)) {
 			return "internal MPO consistency check failed";
@@ -241,15 +258,20 @@ char* test_tdvp_twosite()
 		if (read_qbonds(file, "psi_start", nsites, dim_bonds, qbonds) < 0) {
 			return "reading initial MPS from disk failed";
 		}
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi);
 		for (int i = 0; i < nsites + 1; i++) {
 			ct_free(qbonds[i]);
 		}
 		ct_free(qbonds);
 		ct_free(dim_bonds);
 
-		if (read_block_sparse_tensors(file, "psi_start", hdf5_dcomplex_id, nsites, psi.a) < 0) {
-			return "reading MPS tensor entries from disk failed";
+		for (int i = 0; i < nsites; i++)
+		{
+			char varname[1024];
+			sprintf(varname, "psi_start_a%i", i);
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
+				return "reading MPS tensor entries from disk failed";
+			}
 		}
 		if (!mps_is_consistent(&psi)) {
 			return "internal MPS consistency check failed";
@@ -295,15 +317,20 @@ char* test_tdvp_twosite()
 		if (read_qbonds(file, "psi", nsites, dim_bonds, qbonds) < 0) {
 			return "reading time-evolved reference MPS from disk failed";
 		}
-		allocate_mps(CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
+		allocate_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, &psi_ref);
 		for (int i = 0; i < nsites + 1; i++) {
 			ct_free(qbonds[i]);
 		}
 		ct_free(qbonds);
 		ct_free(dim_bonds);
 
-		if (read_block_sparse_tensors(file, "psi", hdf5_dcomplex_id, nsites, psi_ref.a) < 0) {
-			return "reading MPS tensor entries from disk failed";
+		for (int i = 0; i < nsites; i++)
+		{
+			char varname[1024];
+			sprintf(varname, "psi_a%i", i);
+			if (read_hdf5_block_sparse_tensor_data(file, varname, &psi_ref.a[i]) < 0) {
+				return "reading MPS tensor entries from disk failed";
+			}
 		}
 		if (!mps_is_consistent(&psi_ref)) {
 			return "internal MPS consistency check failed";
@@ -324,6 +351,10 @@ char* test_tdvp_twosite()
 
 	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

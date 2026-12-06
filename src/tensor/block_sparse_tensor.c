@@ -10,9 +10,28 @@
 #include "cblas_ct.h"
 #else
 #include "gpu_linalg.h"
+#include "gpu_gemm_group.h"
+#include "gpu_slice_batch.h"
 #endif
 #include "aligned_memory.h"
+#include "axis_permutation.h"
 #include "logging.h"
+
+
+#ifdef CT_ENABLE_GPU
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Element offset of the data of block 'b' within the contiguous data array 'root' of a block-sparse tensor.
+///
+static inline ct_long gpu_block_offset(const struct dense_tensor* b, const mojo_gpu_tensor* root, const size_t dtype_size)
+{
+	const ptrdiff_t nbytes = (const int8_t*)b->data - (const int8_t*)root;
+	assert(nbytes >= 0 && nbytes % dtype_size == 0);
+	return nbytes / dtype_size;
+}
+
+#endif
 
 
 //________________________________________________________________________________________________________________________
@@ -140,7 +159,7 @@ static int compare_qnumber_count(const void* a, const void* b)
 ///
 /// \brief Allocate memory for a block-sparse tensor, including the dense blocks for conserved quantum numbers.
 ///
-void allocate_block_sparse_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, const enum abelian_symmetry symm, const enum tensor_axis_direction* axis_dir, const qnumber** qnums, struct block_sparse_tensor* t)
+void allocate_block_sparse_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, const enum abelian_symmetry symm, const enum tensor_axis_direction* axis_dir, const qnumber** qnums, struct block_sparse_tensor* t)
 {
 	t->dtype = dtype;
 	t->symm  = symm;
@@ -448,6 +467,367 @@ void copy_block_sparse_tensor(const struct block_sparse_tensor* restrict src, st
 	dst->block_list = ct_malloc(dst->nblocks * sizeof(struct dense_tensor*));
 	dst->table_index_list = ct_malloc(dst->nblocks * dst->ndim * sizeof(ct_long));
 	block_sparse_tensor_fill_block_list_indices(dst);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Copy the contiguous data array of the block-sparse tensor 't' (including the zero padding entries between blocks)
+/// to the array 'data' in host memory of length 't->nelem', downloading it from GPU memory if GPU support is enabled.
+///
+/// For a tensor with a single entry (e.g., the result of a full contraction), this copies the entry itself.
+///
+/// \returns 0 on success, -1 on failure (only possible for GPU tensors)
+///
+int block_sparse_tensor_copy_to_host(const struct block_sparse_tensor* t, void* data)
+{
+	const size_t nbytes = t->nelem * sizeof_numeric_type(t->dtype);
+	if (nbytes == 0) {
+		return 0;
+	}
+
+	#ifndef CT_ENABLE_GPU
+	memcpy(data, t->data, nbytes);
+	#else
+	const int ret = mojo_gpu_tensor_download(t->ctx, t->data, nbytes, data);
+	if (ret < 0) {
+		logerror("downloading block-sparse tensor from GPU failed, return value: %i\n", ret);
+		return -1;
+	}
+	#endif
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Copy the contiguous data array of the block-sparse tensor 't' (including the padding entries between blocks, which must be zero)
+/// from the array 'data' in host memory of length 't->nelem', uploading it to GPU memory if GPU support is enabled.
+///
+/// For a tensor with a single entry, this sets the entry itself.
+///
+/// \returns 0 on success, -1 on failure (only possible for GPU tensors)
+///
+int block_sparse_tensor_copy_from_host(const void* data, struct block_sparse_tensor* t)
+{
+	const size_t nbytes = t->nelem * sizeof_numeric_type(t->dtype);
+	if (nbytes == 0) {
+		return 0;
+	}
+
+	#ifndef CT_ENABLE_GPU
+	memcpy(t->data, data, nbytes);
+	#else
+	const int ret = mojo_gpu_tensor_upload(t->ctx, t->data, nbytes, data);
+	if (ret < 0) {
+		logerror("uploading block-sparse tensor to GPU failed, return value: %i\n", ret);
+		return -1;
+	}
+	#endif
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Temporary data structure describing the location of a dense block within the contiguous data array of a block-sparse tensor.
+///
+struct block_data_extent
+{
+	ct_long offset;  //!< offset of the block data within the contiguous array, in units of entries
+	ct_long size;    //!< number of entries of the block
+};
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Comparison function for sorting block data extents by their offsets.
+///
+static int compare_block_data_extents(const void* a, const void* b)
+{
+	const struct block_data_extent* x = (const struct block_data_extent*)a;
+	const struct block_data_extent* y = (const struct block_data_extent*)b;
+
+	if (x->offset < y->offset) {
+		return -1;
+	}
+	if (x->offset > y->offset) {
+		return 1;
+	}
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Consistency check of the dense blocks of a block-sparse tensor (block table, block list and data layout),
+/// given the quantum number counts 'qcounts' along each axis (already verified to match 'dim_sorted' and 'axis_qnums_sorted').
+///
+static bool block_sparse_tensor_blocks_are_consistent(const struct block_sparse_tensor* t, const struct qnumber_count** qcounts)
+{
+	bool ret = true;
+
+	// for each entry of the block table...
+	const ct_long max_nblocks = integer_product(t->dim_sorted, t->ndim);
+	ct_long num_blocks_table = 0;
+	ct_long* index_block = ct_calloc(t->ndim, sizeof(ct_long));
+	for (ct_long k = 0; k < max_nblocks; k++, next_tensor_index(t->ndim, t->dim_sorted, index_block))
+	{
+		const struct dense_tensor* b = t->block_table[k];
+		if (b == NULL) {
+			continue;
+		}
+		num_blocks_table++;
+
+		// degree and data type of dense block
+		if (b->ndim != t->ndim || b->dtype != t->dtype) {
+			ret = false;
+			break;
+		}
+		#ifdef CT_ENABLE_GPU
+		if (b->ctx != t->ctx) {
+			ret = false;
+			break;
+		}
+		#endif
+
+		// check dimensions of dense block
+		for (int i = 0; i < t->ndim; i++) {
+			if (b->dim[i] != qcounts[i][index_block[i]].count) {
+				ret = false;
+			}
+		}
+
+		// quantum numbers of a non-zero block must sum to zero (a block may still be absent for quantum numbers summing to zero)
+		qnumber qsum = 0;
+		for (int i = 0; i < t->ndim; i++) {
+			qsum = abelian_qnumber_addition_functions[t->symm](qsum, t->axis_dir[i], t->axis_qnums_sorted[i][index_block[i]]);
+		}
+		if (qsum != 0) {
+			ret = false;
+		}
+
+		// ensure that there exists a corresponding entry in 't->block_list'
+		ct_long c;
+		for (c = 0; c < t->nblocks; c++)
+		{
+			bool found = true;
+			for (int i = 0; i < t->ndim; i++)
+			{
+				if (t->table_index_list[c * t->ndim + i] != index_block[i])
+				{
+					found = false;
+					break;
+				}
+			}
+			if (found) {
+				break;
+			}
+		}
+		if (c < t->nblocks)
+		{
+			// found matching index
+			if (t->block_list[c] != b) {
+				// block pointers do not match
+				ret = false;
+			}
+		}
+		else {
+			// 'index_block' not found in 'table_index_list'
+			ret = false;
+		}
+	}
+	ct_free(index_block);
+	if (!ret) {
+		return false;
+	}
+
+	// number of non-zero blocks in the block table must match the length of the block list
+	if (num_blocks_table != t->nblocks) {
+		return false;
+	}
+
+	// alignment of the dense blocks within the contiguous data array, in units of entries
+	const size_t dtype_size = sizeof_numeric_type(t->dtype);
+	const ct_long align = CT_BLOCK_DATA_ALIGN / dtype_size;
+
+	// locations of the blocks within the contiguous data array
+	struct block_data_extent* extents = ct_malloc(t->nblocks * sizeof(struct block_data_extent));
+
+	// for each entry of the block list...
+	ct_long prev_table_offset = -1;
+	for (ct_long k = 0; k < t->nblocks; k++)
+	{
+		const struct dense_tensor* b = t->block_list[k];
+		if (b == NULL) {
+			ret = false;
+			break;
+		}
+
+		// table indices must be within range
+		const ct_long* index = &t->table_index_list[k * t->ndim];
+		for (int i = 0; i < t->ndim; i++) {
+			if (index[i] < 0 || index[i] >= t->dim_sorted[i]) {
+				ret = false;
+			}
+		}
+		if (!ret) {
+			break;
+		}
+
+		// block pointer must match the one from 't->block_table'
+		const ct_long table_offset = tensor_index_to_offset(t->ndim, t->dim_sorted, index);
+		if (t->block_table[table_offset] != b) {
+			ret = false;
+			break;
+		}
+
+		// blocks must be listed in the order of the block table (which also excludes duplicate entries)
+		if (table_offset <= prev_table_offset) {
+			ret = false;
+			break;
+		}
+		prev_table_offset = table_offset;
+
+		// offset of the block data within the contiguous array
+		// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+		const ptrdiff_t nbytes = (const int8_t*)b->data - (const int8_t*)t->data;
+		if (nbytes < 0 || nbytes % dtype_size != 0) {
+			ret = false;
+			break;
+		}
+		extents[k].offset = nbytes / dtype_size;
+		extents[k].size   = dense_tensor_num_elements(b);
+	}
+
+	if (ret)
+	{
+		// the blocks are not necessarily arranged in the order of 'block_list' within the contiguous data array
+		// (e.g., after inverting the quantum numbers of an axis), but must start at aligned offsets and
+		// be tightly packed, i.e., each block must start at the next aligned offset after the preceding block
+		qsort(extents, t->nblocks, sizeof(struct block_data_extent), compare_block_data_extents);
+		ct_long end = 0;
+		for (ct_long k = 0; k < t->nblocks; k++)
+		{
+			const ct_long offset = ((end + align - 1) / align) * align;
+			if (extents[k].offset != offset) {
+				ret = false;
+				break;
+			}
+			end = offset + extents[k].size;
+		}
+
+		// length of the contiguous data array, including the zero padding entries between blocks
+		if (end != t->nelem) {
+			ret = false;
+		}
+	}
+
+	ct_free(extents);
+
+	return ret;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Internal consistency check of a block-sparse tensor.
+///
+bool block_sparse_tensor_is_consistent(const struct block_sparse_tensor* t)
+{
+	if (t->ndim < 0) {
+		return false;
+	}
+
+	if (t->dtype < 0 || t->dtype >= CT_NUM_NUMERIC_TYPES) {
+		return false;
+	}
+
+	if (t->symm < 0 || t->symm >= NUM_ABELIAN_SYMMETRIES) {
+		return false;
+	}
+
+	if (t->nblocks < 0 || t->nelem < 0) {
+		return false;
+	}
+
+	// dimensions and axis directions
+	for (int i = 0; i < t->ndim; i++)
+	{
+		if (t->dim_logical[i] <= 0) {
+			return false;
+		}
+		if (t->dim_sorted[i] <= 0 || t->dim_sorted[i] > t->dim_logical[i]) {
+			return false;
+		}
+		if (t->axis_dir[i] != TENSOR_AXIS_OUT && t->axis_dir[i] != TENSOR_AXIS_IN) {
+			return false;
+		}
+	}
+
+	bool ret = true;
+
+	// count quantum numbers along each dimension axis
+	struct qnumber_count** qcounts = ct_malloc(t->ndim * sizeof(struct qnumber_count*));
+	for (int i = 0; i < t->ndim; i++)
+	{
+		// likely not requiring all the allocated memory
+		qcounts[i] = ct_calloc(t->dim_logical[i], sizeof(struct qnumber_count));
+		ct_long nqc = 0;
+		for (ct_long j = 0; j < t->dim_logical[i]; j++)
+		{
+			// quantum number symmetry consistency check
+			if (t->axis_qnums_logical[i][j]
+				!= abelian_qnumber_addition_functions[t->symm](0, TENSOR_AXIS_OUT,
+					t->axis_qnums_logical[i][j])) {
+						ret = false;
+			}
+
+			int k;
+			for (k = 0; k < nqc; k++)
+			{
+				if (qcounts[i][k].qnum == t->axis_qnums_logical[i][j]) {
+					qcounts[i][k].count++;
+					break;
+				}
+			}
+			if (k == nqc)
+			{
+				// add new entry
+				qcounts[i][k].qnum = t->axis_qnums_logical[i][j];
+				qcounts[i][k].count = 1;
+				nqc++;
+			}
+		}
+		assert(nqc <= t->dim_logical[i]);
+
+		qsort(qcounts[i], nqc, sizeof(struct qnumber_count), compare_qnumber_count);
+
+		if (t->dim_sorted[i] != nqc) {
+			ret = false;
+		}
+		else {
+			for (ct_long j = 0; j < nqc; j++) {
+				if (t->axis_qnums_sorted[i][j] != qcounts[i][j].qnum) {
+					ret = false;
+				}
+			}
+		}
+	}
+
+	// the block checks require that the quantum number counts match 'dim_sorted' and 'axis_qnums_sorted'
+	if (ret) {
+		ret = block_sparse_tensor_blocks_are_consistent(t, (const struct qnumber_count**)qcounts);
+	}
+
+	for (int i = 0; i < t->ndim; i++)
+	{
+		ct_free(qcounts[i]);
+	}
+	ct_free(qcounts);
+
+	return ret;
 }
 
 
@@ -1216,7 +1596,7 @@ void dense_to_block_sparse_tensor_entries(const struct dense_tensor* restrict t,
 ///
 /// Memory will be allocated for 'r'.
 ///
-static void block_sparse_tensor_transpose_optional_conjugate(const int* restrict perm, const struct block_sparse_tensor* restrict t, const bool conjugate, struct block_sparse_tensor* restrict r)
+static void block_sparse_tensor_transpose_optional_conjugate(const int* perm, const struct block_sparse_tensor* restrict t, const bool conjugate, struct block_sparse_tensor* restrict r)
 {
 	r->nblocks = t->nblocks;
 	r->symm    = t->symm;
@@ -1267,7 +1647,7 @@ static void block_sparse_tensor_transpose_optional_conjugate(const int* restrict
 	// ensure that 'perm' is a valid permutation
 	assert(is_permutation(perm, t->ndim));
 
-	// dimensions
+	// dimensions and axis directions
 	r->dim_logical = ct_malloc(t->ndim * sizeof(ct_long));
 	r->dim_sorted  = ct_malloc(t->ndim * sizeof(ct_long));
 	r->axis_dir    = ct_malloc(t->ndim * sizeof(enum tensor_axis_direction));
@@ -1378,7 +1758,7 @@ static void block_sparse_tensor_transpose_optional_conjugate(const int* restrict
 ///
 /// Memory will be allocated for 'r'.
 ///
-void block_sparse_tensor_transpose(const int* restrict perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
+void block_sparse_tensor_transpose(const int* perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
 {
 	block_sparse_tensor_transpose_optional_conjugate(perm, t, false, r);
 }
@@ -1392,9 +1772,94 @@ void block_sparse_tensor_transpose(const int* restrict perm, const struct block_
 ///
 /// Memory will be allocated for 'r'.
 ///
-void block_sparse_tensor_conjugate_transpose(const int* restrict perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
+void block_sparse_tensor_conjugate_transpose(const int* perm, const struct block_sparse_tensor* restrict t, struct block_sparse_tensor* restrict r)
 {
 	block_sparse_tensor_transpose_optional_conjugate(perm, t, true, r);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief "Dummy" in-place transposition of a tensor 't', requiring that
+/// the axes with logical dimension greater than 1 retain their relative order.
+/// The i-th axis of the updated tensor is the perm[i]-th axis of the original input tensor 't'.
+///
+/// The data entries remain unchanged.
+///
+void block_sparse_tensor_dummy_transpose(const int* perm, struct block_sparse_tensor* t)
+{
+	if (t->ndim == 0)  // special case
+	{
+		return;
+	}
+
+	// ensure that 'perm' is a valid permutation
+	assert(is_permutation(perm, t->ndim));
+
+	// ensure that the effective permutation (omitting dummy axes) is the identity permutation
+	#ifndef NDEBUG
+	const struct dimension_permutation dp = { .dim = t->dim_logical, .perm = (int*)perm, .ndim = t->ndim };
+	struct dimension_permutation dp_squeeze;
+	squeeze_dimensions(&dp, &dp_squeeze);
+	assert(is_identity_permutation(dp_squeeze.perm, dp_squeeze.ndim));
+	if (dp_squeeze.ndim > 0)
+	{
+		ct_free(dp_squeeze.perm);
+		ct_free(dp_squeeze.dim);
+	}
+	#endif
+
+	ct_long* new_block_dim   = ct_malloc(t->ndim * sizeof(ct_long));
+	ct_long* new_table_index = ct_malloc(t->ndim * sizeof(ct_long));
+	for (ct_long k = 0; k < t->nblocks; k++)
+	{
+		// reshape dense blocks
+		struct dense_tensor* bt = t->block_list[k];
+		assert(bt != NULL);
+		assert(bt->ndim == t->ndim);
+		for (int i = 0; i < t->ndim; i++)
+		{
+			new_block_dim[i] = bt->dim[perm[i]];
+		}
+		reshape_dense_tensor(t->ndim, new_block_dim, bt);
+
+		// table indices for each block
+		for (int i = 0; i < t->ndim; i++)
+		{
+			new_table_index[i] = t->table_index_list[k * t->ndim + perm[i]];
+		}
+		memcpy(&t->table_index_list[k * t->ndim], new_table_index, t->ndim * sizeof(ct_long));
+	}
+	ct_free(new_table_index);
+	ct_free(new_block_dim);
+
+	// dimensions, axis directions and quantum numbers along axes
+	ct_long* new_dim_logical                 = ct_malloc(t->ndim * sizeof(ct_long));
+	ct_long* new_dim_sorted                  = ct_malloc(t->ndim * sizeof(ct_long));
+	enum tensor_axis_direction* new_axis_dir = ct_malloc(t->ndim * sizeof(enum tensor_axis_direction));
+	qnumber** new_axis_qnums_logical         = ct_malloc(t->ndim * sizeof(qnumber*));
+	qnumber** new_axis_qnums_sorted          = ct_malloc(t->ndim * sizeof(qnumber*));
+	for (int i = 0; i < t->ndim; i++)
+	{
+		new_dim_logical[i] = t->dim_logical[perm[i]];
+		new_dim_sorted [i] = t->dim_sorted [perm[i]];
+		new_axis_dir   [i] = t->axis_dir   [perm[i]];
+		// simply copy the pointers
+		new_axis_qnums_logical[i] = t->axis_qnums_logical[perm[i]];
+		new_axis_qnums_sorted [i] = t->axis_qnums_sorted [perm[i]];
+	}
+
+	ct_free(t->dim_logical);
+	ct_free(t->dim_sorted);
+	ct_free(t->axis_dir);
+	ct_free(t->axis_qnums_logical);
+	ct_free(t->axis_qnums_sorted);
+
+	t->dim_logical        = new_dim_logical;
+	t->dim_sorted         = new_dim_sorted;
+	t->axis_dir           = new_axis_dir;
+	t->axis_qnums_logical = new_axis_qnums_logical;
+	t->axis_qnums_sorted  = new_axis_qnums_sorted;
 }
 
 
@@ -1516,9 +1981,7 @@ void block_sparse_tensor_flatten_axes(const struct block_sparse_tensor* restrict
 		ct_free(r_dim_logical);
 	}
 
-	#ifndef CT_ENABLE_GPU
 	const size_t dtype_size = sizeof_numeric_type(t->dtype);
-	#endif
 
 	// fan-in logical to block indices for flattened axis
 	ct_long* index_map_fanin = ct_malloc(r->dim_logical[i_ax] * sizeof(ct_long));
@@ -1529,6 +1992,12 @@ void block_sparse_tensor_flatten_axes(const struct block_sparse_tensor* restrict
 			index_map_block, index_map_fanin);
 		ct_free(index_map_block);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// collect the scatter operations on the dense blocks for a single batched GPU operation
+	struct gpu_slice_batch batch;
+	gpu_slice_batch_init(&batch);
+	#endif
 
 	// for each block...
 	// in GPU builds, the blocks are processed sequentially, since the operations are enqueued via the shared GPU device context
@@ -1624,18 +2093,21 @@ void block_sparse_tensor_flatten_axes(const struct block_sparse_tensor* restrict
 		#else
 		// interpreting 'bt' as ld x (bt->dim[i_ax] * bt->dim[i_ax + 1]) x stride and 'br' as ld x br->dim[i_ax] x stride array,
 		// scatter the slices of 'bt' along the (combined) middle axis into 'br' according to 'index_map_block'
-		{
-			const ct_long ld = integer_product(bt->dim, i_ax);
-			const int ret = mojo_gpu_slice_scatter(t->ctx, t->dtype, ld, br->dim[i_ax], stride, bt->dim[i_ax] * bt->dim[i_ax + 1], index_map_block, bt->data, br->data);
-			if (ret < 0) {
-				logerror("GPU function for flattening axes of a block-sparse tensor failed, return value: %i\n", ret);
-			}
-		}
+		gpu_slice_batch_add(&batch, gpu_block_offset(bt, t->data, dtype_size), gpu_block_offset(br, r->data, dtype_size),
+			integer_product(bt->dim, i_ax), br->dim[i_ax], stride, bt->dim[i_ax] * bt->dim[i_ax + 1], index_map_block, NULL);
 		#endif
 
 		ct_free(index_map_block);
 		ct_free(index_block_r);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	const int ret = gpu_slice_batch_execute(&batch, t->ctx, t->dtype, true, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for flattening axes of a block-sparse tensor failed, return value: %i\n", ret);
+	}
+	gpu_slice_batch_delete(&batch);
+	#endif
 
 	ct_free(index_map_fanin);
 }
@@ -1705,9 +2177,7 @@ void block_sparse_tensor_split_axis(const struct block_sparse_tensor* restrict t
 		ct_free(r_dim_logical);
 	}
 
-	#ifndef CT_ENABLE_GPU
 	const size_t dtype_size = sizeof_numeric_type(t->dtype);
-	#endif
 
 	// fan-in logical to block indices for original axis
 	ct_long* index_map_fanin = ct_malloc(t->dim_logical[i_ax] * sizeof(ct_long));
@@ -1718,6 +2188,12 @@ void block_sparse_tensor_split_axis(const struct block_sparse_tensor* restrict t
 			index_map_block, index_map_fanin);
 		ct_free(index_map_block);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// collect the slicing operations on the dense blocks for a single batched GPU operation
+	struct gpu_slice_batch batch;
+	gpu_slice_batch_init(&batch);
+	#endif
 
 	// for each block...
 	// in GPU builds, the blocks are processed sequentially, since the operations are enqueued via the shared GPU device context
@@ -1813,18 +2289,21 @@ void block_sparse_tensor_split_axis(const struct block_sparse_tensor* restrict t
 		#else
 		// interpreting 'bt' as ld x bt->dim[i_ax] x stride and 'br' as ld x (br->dim[i_ax] * br->dim[i_ax + 1]) x stride array,
 		// select the slices of 'bt' along the middle axis according to 'index_map_block'
-		{
-			const ct_long ld = integer_product(br->dim, i_ax);
-			const int ret = mojo_gpu_slice(t->ctx, t->dtype, ld, bt->dim[i_ax], stride, br->dim[i_ax] * br->dim[i_ax + 1], index_map_block, bt->data, br->data);
-			if (ret < 0) {
-				logerror("GPU function for splitting an axis of a block-sparse tensor failed, return value: %i\n", ret);
-			}
-		}
+		gpu_slice_batch_add(&batch, gpu_block_offset(bt, t->data, dtype_size), gpu_block_offset(br, r->data, dtype_size),
+			integer_product(br->dim, i_ax), bt->dim[i_ax], stride, br->dim[i_ax] * br->dim[i_ax + 1], index_map_block, NULL);
 		#endif
 
 		ct_free(index_map_block);
 		ct_free(index_block_t);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	const int ret = gpu_slice_batch_execute(&batch, t->ctx, t->dtype, false, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for splitting an axis of a block-sparse tensor failed, return value: %i\n", ret);
+	}
+	gpu_slice_batch_delete(&batch);
+	#endif
 
 	ct_free(index_map_fanin);
 }
@@ -2019,6 +2498,13 @@ void block_sparse_tensor_slice(const struct block_sparse_tensor* restrict t, con
 		ct_free(r_dim_logical);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// collect the slicing operations on the dense blocks for a single batched GPU operation
+	const size_t dtype_size = sizeof_numeric_type(t->dtype);
+	struct gpu_slice_batch batch;
+	gpu_slice_batch_init(&batch);
+	#endif
+
 	// for each block...
 	// in GPU builds, the blocks are processed sequentially, since the operations are enqueued via the shared GPU device context
 	#ifndef CT_ENABLE_GPU
@@ -2085,13 +2571,27 @@ void block_sparse_tensor_slice(const struct block_sparse_tensor* restrict t, con
 		}
 
 		// slice block
+		#ifndef CT_ENABLE_GPU
 		dense_tensor_slice_fill(bt, i_ax, ind_block, br->dim[i_ax], br);
+		#else
+		// interpreting 'bt' as ld x bt->dim[i_ax] x td array, select the indices 'ind_block' along the middle axis
+		gpu_slice_batch_add(&batch, gpu_block_offset(bt, t->data, dtype_size), gpu_block_offset(br, r->data, dtype_size),
+			integer_product(bt->dim, i_ax), bt->dim[i_ax], integer_product(bt->dim + (i_ax + 1), bt->ndim - (i_ax + 1)), br->dim[i_ax], ind_block, NULL);
+		#endif
 
 		ct_free(ind_block);
 		ct_free(index_map_fanin_t);
 		ct_free(index_map_fanout_r);
 		ct_free(index_block_t);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	const int ret = gpu_slice_batch_execute(&batch, t->ctx, t->dtype, false, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for slicing a block-sparse tensor failed, return value: %i\n", ret);
+	}
+	gpu_slice_batch_delete(&batch);
+	#endif
 }
 
 
@@ -2254,6 +2754,13 @@ void block_sparse_tensor_multiply_pointwise_vector(const struct block_sparse_ten
 	// allocate new block-sparse tensor 'r' with same layout as 's'
 	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim, s->dim_logical, s->symm, s->axis_dir, (const qnumber**)s->axis_qnums_logical, r);
 
+	#ifdef CT_ENABLE_GPU
+	// collect the scaled copy operations on the dense blocks for a single batched GPU operation
+	const size_t dtype_size = sizeof_numeric_type(s->dtype);
+	struct gpu_slice_batch batch;
+	gpu_slice_batch_init(&batch);
+	#endif
+
 	// for each block with matching quantum numbers...
 	const ct_long max_nblocks = integer_product(r->dim_sorted, r->ndim);
 	// in GPU builds, the blocks are processed sequentially, since the operations are enqueued via the shared GPU device context
@@ -2287,15 +2794,32 @@ void block_sparse_tensor_multiply_pointwise_vector(const struct block_sparse_ten
 		}
 		assert(c == br->dim[i_ax]);
 
+		#ifndef CT_ENABLE_GPU
 		struct dense_tensor t_slice;
 		dense_tensor_slice(t, 0, index_map, br->dim[i_ax], &t_slice);
 
 		dense_tensor_multiply_pointwise_fill(bs, &t_slice, axrange, br);
 
 		delete_dense_tensor(&t_slice);
+		#else
+		// interpreting 'bs' as ld x bs->dim[i_ax] x td array (with ld = 1 for the leading and td = 1 for the trailing axis),
+		// copy the entries (identity index map) scaled by the entries of 't' selected by 'index_map'
+		const ct_long ld = integer_product(bs->dim, i_ax);
+		const ct_long td = integer_product(bs->dim + (i_ax + 1), bs->ndim - (i_ax + 1));
+		gpu_slice_batch_add(&batch, gpu_block_offset(bs, s->data, dtype_size), gpu_block_offset(br, r->data, dtype_size),
+			ld, bs->dim[i_ax], td, br->dim[i_ax], NULL, index_map);
+		#endif
 		ct_free(index_map);
 		ct_free(index_block_r);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	const int ret = gpu_slice_batch_execute_scale(&batch, s->ctx, s->dtype, t->dtype, t->dim[0], t->data, s->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for pointwise multiplication of a block-sparse tensor by a vector failed, return value: %i\n", ret);
+	}
+	gpu_slice_batch_delete(&batch);
+	#endif
 }
 
 
@@ -2357,6 +2881,16 @@ void block_sparse_tensor_multiply_axes(const struct block_sparse_tensor* restric
 
 	const void* one = numeric_one(s->dtype);
 
+	#ifdef CT_ENABLE_GPU
+	// collect the block products for a single grouped matrix multiplication
+	const size_t dtype_size = sizeof_numeric_type(s->dtype);
+	struct gpu_gemm_group group;
+	gpu_gemm_group_init(s->dtype, &group);
+	// contributing pairs of blocks of the current block of 'r': offsets of the blocks of 't' and 's', and contraction dimension
+	const ct_long max_pairs = integer_product(t->dim_sorted + i_mt, ndim_mult);
+	ct_long* pairs = ct_malloc(3 * max_pairs * sizeof(ct_long));
+	#endif
+
 	// for each dense block of 'r'...
 	// in GPU builds, the blocks are processed sequentially, since the operations are enqueued via the shared GPU device context
 	#ifndef CT_ENABLE_GPU
@@ -2374,6 +2908,15 @@ void block_sparse_tensor_multiply_axes(const struct block_sparse_tensor* restric
 		memcpy( index_block_s, index_block_r, i_ax_start * sizeof(ct_long));
 		memcpy(&index_block_t[offset_t], &index_block_r[i_ax_start], (t->ndim - ndim_mult) * sizeof(ct_long));
 		memcpy(&index_block_s[i_ax_start + ndim_mult], &index_block_r[i_ax_start + t->ndim - ndim_mult], (s->ndim - i_ax_start - ndim_mult) * sizeof(ct_long));
+
+		#ifdef CT_ENABLE_GPU
+		// matrix dimensions of the block products (see 'dense_tensor_multiply_axes_update'): for each of the 'dim_outer'
+		// slices of 's' and 'r', the product op(bt) @ s_slice (m x k times k x n) is added to the slice of 'r' (m x n)
+		const ct_long dim_outer = integer_product(br->dim, i_ax_start);
+		const ct_long m_br = integer_product(&br->dim[i_ax_start], t->ndim - ndim_mult);
+		const ct_long n_br = integer_product(&br->dim[i_ax_start + t->ndim - ndim_mult], s->ndim - i_ax_start - ndim_mult);
+		ct_long num_pairs = 0;
+		#endif
 
 		// for each quantum number combination of the to-be contracted axes...
 		const ct_long ncontract = integer_product(t->dim_sorted + i_mt, ndim_mult);
@@ -2408,14 +2951,57 @@ void block_sparse_tensor_multiply_axes(const struct block_sparse_tensor* restric
 			assert(bs != NULL);
 			assert(bt != NULL);
 
+			#ifndef CT_ENABLE_GPU
 			// actually multiply dense tensor blocks and add result to 'br'
 			dense_tensor_multiply_axes_update(one, bs, i_ax_start, bt, axrange_t, ndim_mult, one, br);
+			#else
+			const ct_long k_bs = integer_product(&bs->dim[i_ax_start], ndim_mult);
+			if (m_br * n_br * k_bs > group.max_size)
+			{
+				// large product: perform it directly, adding the result to 'br'
+				dense_tensor_multiply_axes_update(one, bs, i_ax_start, bt, axrange_t, ndim_mult, one, br);
+				group.large_issued = true;
+			}
+			else
+			{
+				pairs[3*num_pairs    ] = gpu_block_offset(bt, t->data, dtype_size);
+				pairs[3*num_pairs + 1] = gpu_block_offset(bs, s->data, dtype_size);
+				pairs[3*num_pairs + 2] = k_bs;
+				num_pairs++;
+			}
+			#endif
 		}
+
+		#ifdef CT_ENABLE_GPU
+		if (num_pairs > 0)
+		{
+			const ct_long br_offset = gpu_block_offset(br, r->data, dtype_size);
+			for (ct_long j = 0; j < dim_outer; j++)
+			{
+				gpu_gemm_group_add_output(&group, br_offset + j * m_br * n_br, m_br, n_br);
+				for (ct_long q = 0; q < num_pairs; q++) {
+					// slice 'j' of the block of 's' (k x n matrix)
+					gpu_gemm_group_add_contribution(&group, pairs[3*q], pairs[3*q + 1] + j * pairs[3*q + 2] * n_br, pairs[3*q + 2]);
+				}
+				gpu_gemm_group_finalize_output(&group);
+			}
+		}
+		#endif
 
 		ct_free(index_contract);
 		ct_free(index_block_t);
 		ct_free(index_block_s);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// 't' as m x k matrix, or as k x m matrix (transposed) for multiplication with the leading axes of 't'
+	const int ret = gpu_gemm_group_execute(&group, s->ctx, s->dtype, axrange_t == TENSOR_AXIS_RANGE_LEADING, 0, t->data, s->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for grouped matrix multiplication failed, return value: %i\n", ret);
+	}
+	ct_free(pairs);
+	gpu_gemm_group_delete(&group);
+	#endif
 }
 
 
@@ -2459,6 +3045,14 @@ void block_sparse_tensor_dot(const struct block_sparse_tensor* restrict s, const
 		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, 0, NULL, s->symm, NULL, NULL, r);
 		assert(r->block_table[0] != NULL);
 
+		#ifdef CT_ENABLE_GPU
+		// collect the block products (inner products of blocks, contributing to the single entry of 'r')
+		const size_t dtype_size = sizeof_numeric_type(s->dtype);
+		struct gpu_gemm_group group;
+		gpu_gemm_group_init(s->dtype, &group);
+		gpu_gemm_group_add_output(&group, gpu_block_offset(r->block_table[0], r->data, dtype_size), 1, 1);
+		#endif
+
 		// for each quantum number combination of the to-be contracted axes...
 		const ct_long ncontract = integer_product(s->dim_sorted, ndim_mult);
 		ct_long* index_contract = ct_calloc(ndim_mult, sizeof(ct_long));
@@ -2480,9 +3074,34 @@ void block_sparse_tensor_dot(const struct block_sparse_tensor* restrict s, const
 			assert(bs != NULL);
 			assert(bt != NULL);
 
+			#ifndef CT_ENABLE_GPU
 			// actually multiply dense tensor blocks and add result to block in 'r'
 			dense_tensor_dot_update(one, bs, axrange_s, bt, axrange_t, ndim_mult, one, r->block_table[0]);
+			#else
+			const ct_long k_bs = dense_tensor_num_elements(bs);
+			if (k_bs > group.max_size)
+			{
+				// large product: perform it directly, adding the result to the block of 'r'
+				dense_tensor_dot_update(one, bs, axrange_s, bt, axrange_t, ndim_mult, one, r->block_table[0]);
+				group.large_issued = true;
+			}
+			else
+			{
+				gpu_gemm_group_add_contribution(&group, gpu_block_offset(bs, s->data, dtype_size), gpu_block_offset(bt, t->data, dtype_size), k_bs);
+			}
+			#endif
 		}
+
+		#ifdef CT_ENABLE_GPU
+		gpu_gemm_group_finalize_output(&group);
+		// 's' is stored as k x 1 matrix (transposed) for multiplication with its leading axes, and 't' as 1 x k matrix (transposed)
+		// for multiplication with its trailing axes (all axes are contracted, such that both variants refer to the same memory layout)
+		const int ret = gpu_gemm_group_execute(&group, s->ctx, s->dtype, axrange_s == TENSOR_AXIS_RANGE_LEADING, axrange_t == TENSOR_AXIS_RANGE_TRAILING, s->data, t->data, r->data);
+		if (ret < 0) {
+			logerror("GPU function for grouped matrix multiplication failed, return value: %i\n", ret);
+		}
+		gpu_gemm_group_delete(&group);
+		#endif
 
 		ct_free(index_contract);
 
@@ -2535,6 +3154,13 @@ void block_sparse_tensor_dot(const struct block_sparse_tensor* restrict s, const
 		ct_free(r_dim_logical);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// collect the block products for a single grouped matrix multiplication
+	const size_t dtype_size = sizeof_numeric_type(s->dtype);
+	struct gpu_gemm_group group;
+	gpu_gemm_group_init(s->dtype, &group);
+	#endif
+
 	// for each dense block of 'r'...
 	// in GPU builds, the blocks are processed sequentially, since the operations are enqueued via the shared GPU device context
 	#ifndef CT_ENABLE_GPU
@@ -2544,6 +3170,13 @@ void block_sparse_tensor_dot(const struct block_sparse_tensor* restrict s, const
 	{
 		struct dense_tensor* br = r->block_list[k];
 		assert(br->ndim == r->ndim);
+
+		#ifdef CT_ENABLE_GPU
+		// matrix dimensions of the block products (see 'dense_tensor_dot_update')
+		const ct_long m_br = integer_product(br->dim, s->ndim - ndim_mult);
+		const ct_long n_br = integer_product(&br->dim[s->ndim - ndim_mult], t->ndim - ndim_mult);
+		gpu_gemm_group_add_output(&group, gpu_block_offset(br, r->data, dtype_size), m_br, n_br);
+		#endif
 
 		const ct_long* index_block_r = &r->table_index_list[k * r->ndim];
 		ct_long* index_block_s = ct_malloc(s->ndim * sizeof(ct_long));
@@ -2591,14 +3224,42 @@ void block_sparse_tensor_dot(const struct block_sparse_tensor* restrict s, const
 			assert(bs != NULL);
 			assert(bt != NULL);
 
+			#ifndef CT_ENABLE_GPU
 			// actually multiply dense tensor blocks and add result to 'br'
 			dense_tensor_dot_update(one, bs, axrange_s, bt, axrange_t, ndim_mult, one, br);
+			#else
+			const ct_long k_bs = integer_product(&bs->dim[shift_s], ndim_mult);
+			if (m_br * n_br * k_bs > group.max_size)
+			{
+				// large product: perform it directly, adding the result to 'br'
+				dense_tensor_dot_update(one, bs, axrange_s, bt, axrange_t, ndim_mult, one, br);
+				group.large_issued = true;
+			}
+			else
+			{
+				gpu_gemm_group_add_contribution(&group, gpu_block_offset(bs, s->data, dtype_size), gpu_block_offset(bt, t->data, dtype_size), k_bs);
+			}
+			#endif
 		}
+
+		#ifdef CT_ENABLE_GPU
+		gpu_gemm_group_finalize_output(&group);
+		#endif
 
 		ct_free(index_contract);
 		ct_free(index_block_t);
 		ct_free(index_block_s);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// 's' is stored as k x m matrix (transposed) for multiplication with its leading axes,
+	// and 't' as n x k matrix (transposed) for multiplication with its trailing axes
+	const int ret = gpu_gemm_group_execute(&group, s->ctx, s->dtype, axrange_s == TENSOR_AXIS_RANGE_LEADING, axrange_t == TENSOR_AXIS_RANGE_TRAILING, s->data, t->data, r->data);
+	if (ret < 0) {
+		logerror("GPU function for grouped matrix multiplication failed, return value: %i\n", ret);
+	}
+	gpu_gemm_group_delete(&group);
+	#endif
 }
 
 
@@ -3495,7 +4156,6 @@ int block_sparse_tensor_svd(const struct block_sparse_tensor* restrict a, struct
 	// host memory pointers to the contiguous data arrays of the tensors; for GPU tensors, all blocks of 'a' are downloaded at once,
 	// decomposed on the host, and the results are uploaded at once (instead of separate transfers for each block)
 	const size_t s_dtype_size = sizeof_numeric_type(s->dtype);
-	const ct_long s_nelem = dense_tensor_num_elements(s);
 	#ifndef CT_ENABLE_GPU
 	const int8_t* a_host  = a->data;
 	int8_t*       u_host  = u->data;
@@ -3503,6 +4163,7 @@ int block_sparse_tensor_svd(const struct block_sparse_tensor* restrict a, struct
 	int8_t*       vh_host = vh->data;
 	#else
 	const size_t dtype_size = sizeof_numeric_type(a->dtype);
+	const ct_long s_nelem = dense_tensor_num_elements(s);
 	int8_t* a_host  = ct_malloc(a->nelem * dtype_size);
 	int8_t* u_host  = ct_calloc(u->nelem,  dtype_size);
 	int8_t* s_host  = ct_calloc(s_nelem,   s_dtype_size);
@@ -3584,7 +4245,7 @@ int block_sparse_tensor_svd(const struct block_sparse_tensor* restrict a, struct
 			for (ct_long l = 0; l < nsv; l++) {
 				assert(u->axis_qnums_logical[1][k + l] == a->axis_qnums_sorted[1][j]);
 			}
-			assert(k + nsv <= s_nelem);
+			assert(k + nsv <= dense_tensor_num_elements(s));
 			memcpy(s_host + k * s_dtype_size, bs_host, nsv * s_dtype_size);
 
 			ct_free(bs_host);

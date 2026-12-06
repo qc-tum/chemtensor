@@ -28,13 +28,13 @@ struct mps
 
 void allocate_empty_mps(const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, struct mps* mps);
 
-void allocate_mps(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mps* mps);
+void allocate_mps(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mps* mps);
 
 void delete_mps(struct mps* mps);
 
 void copy_mps(const struct mps* src, struct mps* dst);
 
-void construct_random_mps(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qnum_sector, const ct_long max_vdim, struct rng_state* rng_state, struct mps* mps);
+void construct_random_mps(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qnum_sector, const ct_long max_vdim, struct rng_state* rng_state, struct mps* mps);
 
 bool mps_is_consistent(const struct mps* mps);
 
@@ -141,4 +141,4 @@ void mps_to_statevector(const struct mps* mps, struct block_sparse_tensor* vec);
 
 int save_mps(const char* filename, const struct mps* mps);
 
-int load_mps(const char* filename, struct mps* mps);
+int load_mps(CT_GPU_CTX_PARAM(ctx) const char* filename, struct mps* mps);

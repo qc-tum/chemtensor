@@ -2,16 +2,22 @@
 #include "mpo_graph.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_mpo_graph_from_opchains_basic()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_mpo_graph_from_opchains_basic.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_mpo_graph_from_opchains_basic failed";
 	}
-
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
 	// local physical dimension
 	const ct_long d = 3;
@@ -69,19 +75,19 @@ char* test_mpo_graph_from_opchains_basic()
 	const int num_local_ops = 12;
 	struct dense_tensor opmap_tensor;
 	const ct_long dim_opmt[3] = { num_local_ops, d, d };
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
 	// read values from disk
-	if (read_hdf5_dataset(file, "opmap", hdf5_dcomplex_id, opmap_tensor.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "opmap", &opmap_tensor) < 0) {
 		return "reading tensor entries from disk failed";
 	}
-	// copy individual operators
+	// extract individual operators
 	struct dense_tensor* opmap = ct_malloc(num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < num_local_ops; i++)
 	{
+		const ct_long ind[1] = { i };
+		dense_tensor_slice(&opmap_tensor, 0, ind, 1, &opmap[i]);
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &opmap[i]);
-		const dcomplex* data = opmap_tensor.data;
-		memcpy(opmap[i].data, &data[i * d*d], d*d * sizeof(dcomplex));
+		reshape_dense_tensor(2, dim, &opmap[i]);
 	}
 	delete_dense_tensor(&opmap_tensor);
 
@@ -95,8 +101,8 @@ char* test_mpo_graph_from_opchains_basic()
 	// reference matrix representation
 	struct dense_tensor a_ref;
 	const ct_long dim_a_ref[2] = { dim_full, dim_full };
-	allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim_a_ref, &a_ref);
-	if (read_hdf5_dataset(file, "mat", hdf5_dcomplex_id, a_ref.data) < 0) {
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim_a_ref, &a_ref);
+	if (read_hdf5_dense_tensor_data(file, "mat", &a_ref) < 0) {
 		return "reading tensor entries from disk failed";
 	}
 
@@ -108,7 +114,7 @@ char* test_mpo_graph_from_opchains_basic()
 	// sum matrix representations of individual operator chains
 	struct dense_tensor a_chains;
 	const ct_long dim_a_chains[2] = { dim_full, dim_full };
-	allocate_zero_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim_a_chains, &a_chains);
+	allocate_zero_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim_a_chains, &a_chains);
 	for (int i = 0; i < nchains; i++)
 	{
 		struct dense_tensor c;
@@ -132,8 +138,11 @@ char* test_mpo_graph_from_opchains_basic()
 	ct_free(opmap);
 	delete_mpo_graph(&mpo_graph);
 
-	H5Tclose(hdf5_dcomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }
@@ -141,6 +150,13 @@ char* test_mpo_graph_from_opchains_basic()
 
 char* test_mpo_graph_from_opchains_advanced()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_mpo_graph_from_opchains_advanced.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_mpo_graph_from_opchains_advanced failed";
@@ -208,19 +224,19 @@ char* test_mpo_graph_from_opchains_advanced()
 	const int num_local_ops = 17;
 	struct dense_tensor opmap_tensor;
 	const ct_long dim_opmt[3] = { num_local_ops, d, d };
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
 	// read values from disk
-	if (read_hdf5_dataset(file, "opmap", hdf5_scomplex_id, opmap_tensor.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "opmap", &opmap_tensor) < 0) {
 		return "reading tensor entries from disk failed";
 	}
-	// copy individual operators
+	// extract individual operators
 	struct dense_tensor* opmap = ct_malloc(num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < num_local_ops; i++)
 	{
+		const ct_long ind[1] = { i };
+		dense_tensor_slice(&opmap_tensor, 0, ind, 1, &opmap[i]);
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(CT_SINGLE_COMPLEX, 2, dim, &opmap[i]);
-		const scomplex* data = opmap_tensor.data;
-		memcpy(opmap[i].data, &data[i * d*d], d*d * sizeof(scomplex));
+		reshape_dense_tensor(2, dim, &opmap[i]);
 	}
 	delete_dense_tensor(&opmap_tensor);
 
@@ -237,7 +253,7 @@ char* test_mpo_graph_from_opchains_advanced()
 	// sum matrix representations of individual operator chains, as reference
 	struct dense_tensor a_chains;
 	const ct_long dim_a_chains[2] = { dim_full, dim_full };
-	allocate_zero_dense_tensor(CT_SINGLE_COMPLEX, 2, dim_a_chains, &a_chains);
+	allocate_zero_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 2, dim_a_chains, &a_chains);
 	for (int i = 0; i < nchains; i++)
 	{
 		struct dense_tensor c;
@@ -266,6 +282,10 @@ char* test_mpo_graph_from_opchains_advanced()
 
 	H5Tclose(hdf5_scomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

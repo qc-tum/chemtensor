@@ -5,6 +5,7 @@
 #include "aligned_memory.h"
 #include "numerical_gradient.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -58,6 +59,13 @@ static void mpo_inner_product_wrapper(const scomplex* restrict x, void* p, scomp
 
 char* test_operator_average_coefficient_gradient()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/algorithm/data/test_operator_average_coefficient_gradient.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_operator_average_coefficient_gradient failed";
@@ -103,23 +111,16 @@ char* test_operator_average_coefficient_gradient()
 	}
 
 	struct mps psi;
-	allocate_mps(CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_psi, (const qnumber**)qbonds_psi, &psi);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_psi, (const qnumber**)qbonds_psi, &psi);
 
 	// read MPS tensors from disk
 	for (int i = 0; i < nsites; i++)
 	{
-		// read dense tensors from disk
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(psi.a[i].dtype, psi.a[i].ndim, psi.a[i].dim_logical, &a_dns);
 		char varname[1024];
 		sprintf(varname, "psi_a%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_scomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_block_sparse_tensor_data(file, varname, &psi.a[i]) < 0) {
 			return "reading tensor entries from disk failed";
 		}
-
-		dense_to_block_sparse_tensor_entries(&a_dns, &psi.a[i]);
-
-		delete_dense_tensor(&a_dns);
 	}
 
 	if (!mps_is_consistent(&psi)) {
@@ -127,23 +128,16 @@ char* test_operator_average_coefficient_gradient()
 	}
 
 	struct mps chi;
-	allocate_mps(CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_chi, (const qnumber**)qbonds_chi, &chi);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, d, symm, qsite, dim_bonds_chi, (const qnumber**)qbonds_chi, &chi);
 
 	// read MPS tensors from disk
 	for (int i = 0; i < nsites; i++)
 	{
-		// read dense tensors from disk
-		struct dense_tensor a_dns;
-		allocate_dense_tensor(chi.a[i].dtype, chi.a[i].ndim, chi.a[i].dim_logical, &a_dns);
 		char varname[1024];
 		sprintf(varname, "chi_a%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_scomplex_id, a_dns.data) < 0) {
+		if (read_hdf5_block_sparse_tensor_data(file, varname, &chi.a[i]) < 0) {
 			return "reading tensor entries from disk failed";
 		}
-
-		dense_to_block_sparse_tensor_entries(&a_dns, &chi.a[i]);
-
-		delete_dense_tensor(&a_dns);
 	}
 
 	if (!mps_is_consistent(&chi)) {
@@ -235,19 +229,19 @@ char* test_operator_average_coefficient_gradient()
 	const int num_local_ops = 10;
 	struct dense_tensor opmap_tensor;
 	const ct_long dim_opmt[3] = { num_local_ops, d, d };
-	allocate_dense_tensor(CT_SINGLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 3, dim_opmt, &opmap_tensor);
 	// read values from disk
-	if (read_hdf5_dataset(file, "opmap", hdf5_scomplex_id, opmap_tensor.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "opmap", &opmap_tensor) < 0) {
 		return "reading tensor entries from disk failed";
 	}
-	// copy individual operators
+	// extract individual operators
 	struct dense_tensor* opmap = ct_malloc(num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < num_local_ops; i++)
 	{
+		const ct_long ind[1] = { i };
+		dense_tensor_slice(&opmap_tensor, 0, ind, 1, &opmap[i]);
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(CT_SINGLE_COMPLEX, 2, dim, &opmap[i]);
-		const scomplex* data = opmap_tensor.data;
-		memcpy(opmap[i].data, &data[i * d*d], d*d * sizeof(scomplex));
+		reshape_dense_tensor(2, dim, &opmap[i]);
 	}
 	delete_dense_tensor(&opmap_tensor);
 
@@ -324,6 +318,10 @@ char* test_operator_average_coefficient_gradient()
 
 	H5Tclose(hdf5_scomplex_id);
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

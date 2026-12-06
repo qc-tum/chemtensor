@@ -2,6 +2,7 @@
 #include "ttno.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -9,6 +10,13 @@
 
 char* test_ttno_from_assembly()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	hid_t file = H5Fopen("../test/operator/data/test_ttno_from_assembly.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0) {
 		return "'H5Fopen' in test_ttno_from_assembly failed";
@@ -227,19 +235,19 @@ char* test_ttno_from_assembly()
 	const int num_local_ops = 25;
 	struct dense_tensor opmap_tensor;
 	const ct_long dim_opmt[3] = { num_local_ops, d, d };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 3, dim_opmt, &opmap_tensor);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 3, dim_opmt, &opmap_tensor);
 	// read values from disk
-	if (read_hdf5_dataset(file, "opmap", H5T_NATIVE_DOUBLE, opmap_tensor.data) < 0) {
+	if (read_hdf5_dense_tensor_data(file, "opmap", &opmap_tensor) < 0) {
 		return "reading tensor entries from disk failed";
 	}
-	// copy individual operators
+	// extract individual operators
 	struct dense_tensor* opmap = ct_malloc(num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < num_local_ops; i++)
 	{
+		const ct_long ind[1] = { i };
+		dense_tensor_slice(&opmap_tensor, 0, ind, 1, &opmap[i]);
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &opmap[i]);
-		const double* data = opmap_tensor.data;
-		memcpy(opmap[i].data, &data[i * d*d], d*d * sizeof(double));
+		reshape_dense_tensor(2, dim, &opmap[i]);
 	}
 	delete_dense_tensor(&opmap_tensor);
 
@@ -288,6 +296,10 @@ char* test_ttno_from_assembly()
 	ct_free(opmap);
 
 	H5Fclose(file);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

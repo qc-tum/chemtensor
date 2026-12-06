@@ -4,7 +4,7 @@
 #include "dense_tensor.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
-#include "../test_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -210,7 +210,7 @@ char* test_dense_tensor_conjugate_transpose()
 	#endif
 
 	struct rng_state rng_state;
-	seed_rng_state(23, &rng_state);
+	seed_rng_state(24, &rng_state);
 
 	// test cases: general dimensions, all dimensions equal to 1, and a scalar (degree 0)
 	const int ndims[3] = { 6, 3, 0 };
@@ -384,13 +384,13 @@ static void dense_tensor_diagonal_matrix(const struct dense_tensor* restrict dia
 	// construct the diagonal matrix in host memory and upload it
 	const ct_long n = diag->dim[0];
 	const size_t dtype_size = sizeof_numeric_type(diag->dtype);
-	int8_t* ddata = dense_tensor_copy_data_to_host(diag);
-	assert(ddata != NULL);
+	int8_t* ddata = ct_malloc(n * dtype_size);
+	dense_tensor_copy_to_host(diag, ddata);
 	int8_t* tdata = ct_calloc(n * n, dtype_size);
 	for (ct_long i = 0; i < n; i++) {
 		memcpy(tdata + (i * n + i) * dtype_size, ddata + i * dtype_size, dtype_size);
 	}
-	mojo_gpu_tensor_upload(t->ctx, t->data, n * n * dtype_size, tdata);
+	dense_tensor_copy_from_host(tdata, t);
 	ct_free(tdata);
 	ct_free(ddata);
 
@@ -1416,8 +1416,8 @@ char* test_dense_tensor_qr()
 				const void* rdata = r.data;
 				#else
 				// download entries of 'r' to host memory
-				void* rdata = dense_tensor_copy_data_to_host(&r);
-				if (rdata == NULL) {
+				void* rdata = ct_malloc(dense_tensor_num_elements(&r) * sizeof_numeric_type(r.dtype));
+				if (dense_tensor_copy_to_host(&r, rdata) < 0) {
 					return "copying tensor entries to host memory failed";
 				}
 				#endif
@@ -1517,8 +1517,8 @@ char* test_dense_tensor_rq()
 				const void* rdata = r.data;
 				#else
 				// download entries of 'r' to host memory
-				void* rdata = dense_tensor_copy_data_to_host(&r);
-				if (rdata == NULL) {
+				void* rdata = ct_malloc(dense_tensor_num_elements(&r) * sizeof_numeric_type(r.dtype));
+				if (dense_tensor_copy_to_host(&r, rdata) < 0) {
 					return "copying tensor entries to host memory failed";
 				}
 				#endif

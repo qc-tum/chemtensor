@@ -48,7 +48,7 @@ static void local_opchains_to_mpo_graph(const int nsites, const struct op_chain*
 ///
 /// \brief Contruct an MPO assembly representation of the Ising Hamiltonian 'sum J Z Z + h Z + g X' on a one-dimensional lattice.
 ///
-void construct_ising_1d_mpo_assembly(const int nsites, const double J, const double h, const double g, struct mpo_assembly* assembly)
+void construct_ising_1d_mpo_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites, const double J, const double h, const double g, struct mpo_assembly* assembly)
 {
 	assert(nsites >= 2);
 
@@ -67,13 +67,13 @@ void construct_ising_1d_mpo_assembly(const int nsites, const double J, const dou
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < assembly->num_local_ops; i++) {
 		const ct_long dim[2] = { assembly->d, assembly->d };
-		allocate_dense_tensor(assembly->dtype, 2, dim, &assembly->opmap[i]);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) assembly->dtype, 2, dim, &assembly->opmap[i]);
 	}
 	const double sz[4] = { 1., 0., 0., -1. };  // Z
 	const double sx[4] = { 0., 1., 1.,  0. };  // X
 	dense_tensor_set_identity(&assembly->opmap[OID_I]);
-	memcpy(assembly->opmap[OID_Z].data, sz, sizeof(sz));
-	memcpy(assembly->opmap[OID_X].data, sx, sizeof(sx));
+	dense_tensor_copy_from_host(sz, &assembly->opmap[OID_Z]);
+	dense_tensor_copy_from_host(sx, &assembly->opmap[OID_X]);
 
 	// coefficient map; first two entries must always be 0 and 1
 	const double coeffmap[] = { 0, 1, J, h, g };
@@ -100,7 +100,7 @@ void construct_ising_1d_mpo_assembly(const int nsites, const double J, const dou
 ///
 /// \brief Construct an MPO assembly representation of the XXZ Heisenberg Hamiltonian 'sum J (X X + Y Y + D Z Z) - h Z' on a one-dimensional lattice.
 ///
-void construct_heisenberg_xxz_1d_mpo_assembly(const int nsites, const double J, const double D, const double h, struct mpo_assembly* assembly)
+void construct_heisenberg_xxz_1d_mpo_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites, const double J, const double D, const double h, struct mpo_assembly* assembly)
 {
 	assert(nsites >= 2);
 
@@ -127,12 +127,12 @@ void construct_heisenberg_xxz_1d_mpo_assembly(const int nsites, const double J, 
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < assembly->num_local_ops; i++) {
 		const ct_long dim[2] = { assembly->d, assembly->d };
-		allocate_dense_tensor(assembly->dtype, 2, dim, &assembly->opmap[i]);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) assembly->dtype, 2, dim, &assembly->opmap[i]);
 	}
 	dense_tensor_set_identity(&assembly->opmap[OID_Id]);
-	memcpy(assembly->opmap[OID_Su].data, sup, sizeof(sup));
-	memcpy(assembly->opmap[OID_Sd].data, sdn, sizeof(sdn));
-	memcpy(assembly->opmap[OID_Sz].data, sz,  sizeof(sz));
+	dense_tensor_copy_from_host(sup, &assembly->opmap[OID_Su]);
+	dense_tensor_copy_from_host(sdn, &assembly->opmap[OID_Sd]);
+	dense_tensor_copy_from_host(sz,  &assembly->opmap[OID_Sz]);
 
 	// coefficient map; first two entries must always be 0 and 1
 	const double coeffmap[] = { 0, 1, 0.5*J, J*D, -h };
@@ -161,7 +161,7 @@ void construct_heisenberg_xxz_1d_mpo_assembly(const int nsites, const double J, 
 ///
 /// \brief Construct an MPO assembly representation of the Bose-Hubbard Hamiltonian with nearest-neighbor hopping on a one-dimensional lattice.
 ///
-void construct_bose_hubbard_1d_mpo_assembly(const int nsites, const ct_long d, const double t, const double u, const double mu, struct mpo_assembly* assembly)
+void construct_bose_hubbard_1d_mpo_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites, const ct_long d, const double t, const double u, const double mu, struct mpo_assembly* assembly)
 {
 	assert(nsites >= 2);
 	assert(d >= 1);
@@ -186,30 +186,37 @@ void construct_bose_hubbard_1d_mpo_assembly(const int nsites, const ct_long d, c
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
 	for (int i = 0; i < assembly->num_local_ops; i++) {
 		const ct_long dim[2] = { d, d };
-		allocate_zero_dense_tensor(assembly->dtype, 2, dim, &assembly->opmap[i]);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) assembly->dtype, 2, dim, &assembly->opmap[i]);
 	}
 	// identity operator
 	dense_tensor_set_identity(&assembly->opmap[OID_Id]);
+	// assemble the operator entries in a host buffer
+	double* data = ct_malloc(d*d * sizeof(double));
 	// bosonic creation operator
-	double* b_dag = assembly->opmap[OID_Bd].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d - 1; i++) {
-		b_dag[(i + 1)*d + i] = sqrt(i + 1);
+		data[(i + 1)*d + i] = sqrt(i + 1);
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_Bd]);
 	// bosonic annihilation operator
-	double* b_ann = assembly->opmap[OID_B].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d - 1; i++) {
-		b_ann[i*d + (i + 1)] = sqrt(i + 1);
+		data[i*d + (i + 1)] = sqrt(i + 1);
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_B]);
 	// bosonic number operator
-	double* numop = assembly->opmap[OID_N].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d; i++) {
-		numop[i*d + i] = i;
+		data[i*d + i] = i;
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_N]);
 	// bosonic local interaction operator n (n - 1) / 2
-	double* v_int = assembly->opmap[OID_NI].data;
+	memset(data, 0, d*d * sizeof(double));
 	for (ct_long i = 0; i < d; i++) {
-		v_int[i*d + i] = i * (i - 1) / 2;
+		data[i*d + i] = i * (i - 1) / 2;
 	}
+	dense_tensor_copy_from_host(data, &assembly->opmap[OID_NI]);
+	ct_free(data);
 
 	// coefficient map; first two entries must always be 0 and 1
 	const double coeffmap[] = { 0, 1, -t, -mu, u };
@@ -240,7 +247,7 @@ void construct_bose_hubbard_1d_mpo_assembly(const int nsites, const ct_long d, c
 ///
 /// States for each spin and site are '|0>' and '|1>'.
 ///
-void construct_fermi_hubbard_1d_mpo_assembly(const int nsites, const double t, const double u, const double mu, struct mpo_assembly* assembly)
+void construct_fermi_hubbard_1d_mpo_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites, const double t, const double u, const double mu, struct mpo_assembly* assembly)
 {
 	// physical particle number and spin quantum numbers (encoded as single integer)
 	const qnumber qn[4] = { 0,  1,  1,  2 };
@@ -257,61 +264,63 @@ void construct_fermi_hubbard_1d_mpo_assembly(const int nsites, const double t, c
 	struct dense_tensor id;
 	{
 		const ct_long dim[2] = { 2, 2 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &id);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &id);
 		dense_tensor_set_identity(&id);
 	}
 	// creation and annihilation operators for a single spin and lattice site
 	struct dense_tensor a_dag;
 	{
 		const ct_long dim[2] = { 2, 2 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &a_dag);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &a_dag);
 		const double data[4] = { 0., 0., 1., 0. };
-		memcpy(a_dag.data, data, sizeof(data));
+		dense_tensor_copy_from_host(data, &a_dag);
 	}
 	struct dense_tensor a_ann;
 	{
 		const ct_long dim[2] = { 2, 2 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &a_ann);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &a_ann);
 		const double data[4] = { 0., 1., 0., 0. };
-		memcpy(a_ann.data, data, sizeof(data));
+		dense_tensor_copy_from_host(data, &a_ann);
 	}
 	// number operator
 	struct dense_tensor numop;
 	{
 		const ct_long dim[2] = { 2, 2 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &numop);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &numop);
 		const double data[4] = { 0., 0., 0., 1. };
-		memcpy(numop.data, data, sizeof(data));
+		dense_tensor_copy_from_host(data, &numop);
 	}
 	// Pauli-Z matrix required for Jordan-Wigner transformation
 	struct dense_tensor z;
 	{
 		const ct_long dim[2] = { 2, 2 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &z);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &z);
 		const double data[4] = { 1.,  0.,  0., -1. };
-		memcpy(z.data, data, sizeof(data));
+		dense_tensor_copy_from_host(data, &z);
 	}
 	// total number operator n_up + n_dn
 	struct dense_tensor n_tot;
 	{
 		const ct_long dim[2] = { 4, 4 };
-		allocate_zero_dense_tensor(CT_DOUBLE_REAL, 2, dim, &n_tot);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &n_tot);
 		const double diag[4] = { 0, 1, 1, 2 };
-		double* data = n_tot.data;
+		double data[16] = { 0 };
 		for (int i = 0; i < 4; i++) {
 			data[i*4 + i] = diag[i];
 		}
+		dense_tensor_copy_from_host(data, &n_tot);
 	}
 	// local interaction term (n_up - 1/2) (n_dn - 1/2)
 	struct dense_tensor n_int;
 	{
 		const ct_long dim[2] = { 4, 4 };
-		allocate_zero_dense_tensor(CT_DOUBLE_REAL, 2, dim, &n_int);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &n_int);
 		const double diag[4] = {  0.25, -0.25, -0.25,  0.25 };
-		double* data = n_int.data;
+		double data[16] = { 0 };
 		for (int i = 0; i < 4; i++) {
 			data[i*4 + i] = diag[i];
 		}
+		dense_tensor_copy_from_host(data, &n_int);
 	}
 
 	// operator map
@@ -398,11 +407,11 @@ enum molecular_oid
 ///
 /// \brief Create the local operator map for a molecular Hamiltonian.
 ///
-static void create_molecular_hamiltonian_operator_map(const enum numeric_type dtype, struct dense_tensor* opmap)
+static void create_molecular_hamiltonian_operator_map(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, struct dense_tensor* opmap)
 {
 	for (int i = 0; i < NUM_MOLECULAR_OID; i++) {
 		const ct_long dim[2] = { 2, 2 };
-		allocate_dense_tensor(dtype, 2, dim, &opmap[i]);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) dtype, 2, dim, &opmap[i]);
 	}
 
 	dense_tensor_set_identity(&opmap[MOLECULAR_OID_I]);
@@ -420,10 +429,10 @@ static void create_molecular_hamiltonian_operator_map(const enum numeric_type dt
 			// Pauli-Z matrix required for Jordan-Wigner transformation
 			const float z[4]     = { 1.f,  0.f,  0.f, -1.f };
 
-			memcpy(opmap[MOLECULAR_OID_C].data, a_dag, sizeof(a_dag));
-			memcpy(opmap[MOLECULAR_OID_A].data, a_ann, sizeof(a_ann));
-			memcpy(opmap[MOLECULAR_OID_N].data, numop, sizeof(numop));
-			memcpy(opmap[MOLECULAR_OID_Z].data, z,     sizeof(z));
+			dense_tensor_copy_from_host(a_dag, &opmap[MOLECULAR_OID_C]);
+			dense_tensor_copy_from_host(a_ann, &opmap[MOLECULAR_OID_A]);
+			dense_tensor_copy_from_host(numop, &opmap[MOLECULAR_OID_N]);
+			dense_tensor_copy_from_host(z,     &opmap[MOLECULAR_OID_Z]);
 
 			break;
 		}
@@ -438,10 +447,10 @@ static void create_molecular_hamiltonian_operator_map(const enum numeric_type dt
 			// Pauli-Z matrix required for Jordan-Wigner transformation
 			const double z[4]     = { 1.,  0.,  0., -1. };
 
-			memcpy(opmap[MOLECULAR_OID_C].data, a_dag, sizeof(a_dag));
-			memcpy(opmap[MOLECULAR_OID_A].data, a_ann, sizeof(a_ann));
-			memcpy(opmap[MOLECULAR_OID_N].data, numop, sizeof(numop));
-			memcpy(opmap[MOLECULAR_OID_Z].data, z,     sizeof(z));
+			dense_tensor_copy_from_host(a_dag, &opmap[MOLECULAR_OID_C]);
+			dense_tensor_copy_from_host(a_ann, &opmap[MOLECULAR_OID_A]);
+			dense_tensor_copy_from_host(numop, &opmap[MOLECULAR_OID_N]);
+			dense_tensor_copy_from_host(z,     &opmap[MOLECULAR_OID_Z]);
 
 			break;
 		}
@@ -456,10 +465,10 @@ static void create_molecular_hamiltonian_operator_map(const enum numeric_type dt
 			// Pauli-Z matrix required for Jordan-Wigner transformation
 			const scomplex z[4]     = { 1.f,  0.f,  0.f, -1.f };
 
-			memcpy(opmap[MOLECULAR_OID_C].data, a_dag, sizeof(a_dag));
-			memcpy(opmap[MOLECULAR_OID_A].data, a_ann, sizeof(a_ann));
-			memcpy(opmap[MOLECULAR_OID_N].data, numop, sizeof(numop));
-			memcpy(opmap[MOLECULAR_OID_Z].data, z,     sizeof(z));
+			dense_tensor_copy_from_host(a_dag, &opmap[MOLECULAR_OID_C]);
+			dense_tensor_copy_from_host(a_ann, &opmap[MOLECULAR_OID_A]);
+			dense_tensor_copy_from_host(numop, &opmap[MOLECULAR_OID_N]);
+			dense_tensor_copy_from_host(z,     &opmap[MOLECULAR_OID_Z]);
 
 			break;
 		}
@@ -474,10 +483,10 @@ static void create_molecular_hamiltonian_operator_map(const enum numeric_type dt
 			// Pauli-Z matrix required for Jordan-Wigner transformation
 			const dcomplex z[4]     = { 1.,  0.,  0., -1. };
 
-			memcpy(opmap[MOLECULAR_OID_C].data, a_dag, sizeof(a_dag));
-			memcpy(opmap[MOLECULAR_OID_A].data, a_ann, sizeof(a_ann));
-			memcpy(opmap[MOLECULAR_OID_N].data, numop, sizeof(numop));
-			memcpy(opmap[MOLECULAR_OID_Z].data, z,     sizeof(z));
+			dense_tensor_copy_from_host(a_dag, &opmap[MOLECULAR_OID_C]);
+			dense_tensor_copy_from_host(a_ann, &opmap[MOLECULAR_OID_A]);
+			dense_tensor_copy_from_host(numop, &opmap[MOLECULAR_OID_N]);
+			dense_tensor_copy_from_host(z,     &opmap[MOLECULAR_OID_Z]);
 
 			break;
 		}
@@ -1311,7 +1320,7 @@ void construct_molecular_hamiltonian_mpo_assembly(const struct dense_tensor* res
 	// operator map
 	assembly->num_local_ops = NUM_MOLECULAR_OID;
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
-	create_molecular_hamiltonian_operator_map(assembly->dtype, assembly->opmap);
+	create_molecular_hamiltonian_operator_map(CT_GPU_CTX_ARG(tkin->ctx) assembly->dtype, assembly->opmap);
 
 	// interaction terms 1/2 \sum_{i,j,k,l} v_{i,j,k,l} a^{\dagger}_i a^{\dagger}_j a_l a_k:
 	// can anti-commute fermionic operators such that i < j and k < l
@@ -1326,6 +1335,16 @@ void construct_molecular_hamiltonian_mpo_assembly(const struct dense_tensor* res
 	// first two entries must always be 0 and 1
 	memcpy(coeffmap, numeric_zero(assembly->dtype), dtype_size);
 	memcpy((int8_t*)coeffmap + dtype_size, numeric_one(assembly->dtype), dtype_size);
+	// entries of 'tkin' and 'gint' in host memory
+	#ifndef CT_ENABLE_GPU
+	const void* tkin_data = tkin->data;
+	const void* gint_data = gint.data;
+	#else
+	void* tkin_data = ct_malloc(nsites2 * dtype_size);
+	void* gint_data = ct_malloc(nsites2*nsites2 * dtype_size);
+	dense_tensor_copy_to_host(tkin, tkin_data);
+	dense_tensor_copy_to_host(&gint, gint_data);
+	#endif
 	int* tkin_cids = ct_calloc(nsites2, sizeof(int));
 	int* gint_cids = ct_calloc(nsites2*nsites2, sizeof(int));
 	int c = 2;
@@ -1333,12 +1352,12 @@ void construct_molecular_hamiltonian_mpo_assembly(const struct dense_tensor* res
 		for (int j = 0; j < nsites; j++) {
 			const int idx = i*nsites + j;
 			// if optimize == false, retain a universal mapping between 'tkin' and 'coeffmap', independent of zero entries
-			if (optimize && numeric_is_zero(tkin->dtype, (int8_t*)tkin->data + idx*dtype_size)) {
+			if (optimize && numeric_is_zero(tkin->dtype, (const int8_t*)tkin_data + idx*dtype_size)) {
 				// filter out zero coefficients
 				tkin_cids[idx] = CID_ZERO;
 			}
 			else {
-				memcpy((int8_t*)coeffmap + c*dtype_size, (int8_t*)tkin->data + idx*dtype_size, dtype_size);
+				memcpy((int8_t*)coeffmap + c*dtype_size, (const int8_t*)tkin_data + idx*dtype_size, dtype_size);
 				tkin_cids[idx] = c;
 				c++;
 			}
@@ -1350,12 +1369,12 @@ void construct_molecular_hamiltonian_mpo_assembly(const struct dense_tensor* res
 				for (int l = k + 1; l < nsites; l++) {  // k < l
 					const int idx = ((i*nsites + j)*nsites + k)*nsites + l;
 					// if optimize == false, retain a universal mapping between 'gint' and 'coeffmap', independent of zero entries
-					if (optimize && numeric_is_zero(gint.dtype, (int8_t*)gint.data + idx*dtype_size)) {
+					if (optimize && numeric_is_zero(gint.dtype, (const int8_t*)gint_data + idx*dtype_size)) {
 						// filter out zero coefficients
 						gint_cids[idx] = CID_ZERO;
 					}
 					else {
-						memcpy((int8_t*)coeffmap + c*dtype_size, (int8_t*)gint.data + idx*dtype_size, dtype_size);
+						memcpy((int8_t*)coeffmap + c*dtype_size, (const int8_t*)gint_data + idx*dtype_size, dtype_size);
 						gint_cids[idx] = c;
 						c++;
 					}
@@ -1655,6 +1674,10 @@ void construct_molecular_hamiltonian_mpo_assembly(const struct dense_tensor* res
 
 	ct_free(gint_cids);
 	ct_free(tkin_cids);
+	#ifdef CT_ENABLE_GPU
+	ct_free(gint_data);
+	ct_free(tkin_data);
+	#endif
 	delete_dense_tensor(&gint);
 }
 
@@ -1707,10 +1730,10 @@ static const enum spin_molecular_oid molecular_oid_single_pair_map[5][5] = {
 ///
 /// \brief Create the local operator map for a molecular Hamiltonian, assuming a spin orbital basis.
 ///
-static void create_spin_molecular_hamiltonian_operator_map(const enum numeric_type dtype, struct dense_tensor* opmap)
+static void create_spin_molecular_hamiltonian_operator_map(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, struct dense_tensor* opmap)
 {
 	struct dense_tensor opmap_single[NUM_MOLECULAR_OID];
-	create_molecular_hamiltonian_operator_map(dtype, opmap_single);
+	create_molecular_hamiltonian_operator_map(CT_GPU_CTX_ARG(ctx) dtype, opmap_single);
 
 	for (int i = 0; i < NUM_MOLECULAR_OID; i++)
 	{
@@ -2804,7 +2827,7 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 	// operator map
 	assembly->num_local_ops = NUM_SPIN_MOLECULAR_OID;
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
-	create_spin_molecular_hamiltonian_operator_map(assembly->dtype, assembly->opmap);
+	create_spin_molecular_hamiltonian_operator_map(CT_GPU_CTX_ARG(tkin->ctx) assembly->dtype, assembly->opmap);
 
 	// interaction terms 1/2 \sum_{i,j,k,l,\sigma,\tau,\mu,\nu} v_{i,j,k,l} \delta_{\sigma,\mu} \delta_{\tau,\nu} a^{\dagger}_{i,\sigma} a^{\dagger}_{j,\tau} a_{l,\nu} a_{k,\mu}:
 	// can anti-commute fermionic operators such that (i,\sigma) < (j,\tau) and (k,\mu) < (l,\nu)
@@ -2820,6 +2843,19 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 	// first two entries must always be 0 and 1
 	memcpy(coeffmap, numeric_zero(assembly->dtype), dtype_size);
 	memcpy((int8_t*)coeffmap + dtype_size, numeric_one(assembly->dtype), dtype_size);
+	// entries of 'tkin', 'gint0' and 'gint1' in host memory
+	#ifndef CT_ENABLE_GPU
+	const void* tkin_data  = tkin->data;
+	const void* gint0_data = gint0.data;
+	const void* gint1_data = gint1.data;
+	#else
+	void* tkin_data  = ct_malloc(nsites2 * dtype_size);
+	void* gint0_data = ct_malloc(nsites2*nsites2 * dtype_size);
+	void* gint1_data = ct_malloc(nsites2*nsites2 * dtype_size);
+	dense_tensor_copy_to_host(tkin,   tkin_data);
+	dense_tensor_copy_to_host(&gint0, gint0_data);
+	dense_tensor_copy_to_host(&gint1, gint1_data);
+	#endif
 	int* tkin_cids  = ct_calloc(nsites2, sizeof(int));
 	int* gint0_cids = ct_calloc(nsites2*nsites2, sizeof(int));
 	int* gint1_cids = ct_calloc(nsites2*nsites2, sizeof(int));
@@ -2828,12 +2864,12 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 		for (int j = 0; j < nsites; j++) {
 			const int idx = i*nsites + j;
 			// if optimize == false, retain a universal mapping between 'tkin' and 'coeffmap', independent of zero entries
-			if (optimize && numeric_is_zero(tkin->dtype, (int8_t*)tkin->data + idx*dtype_size)) {
+			if (optimize && numeric_is_zero(tkin->dtype, (const int8_t*)tkin_data + idx*dtype_size)) {
 				// filter out zero coefficients
 				tkin_cids[idx] = CID_ZERO;
 			}
 			else {
-				memcpy((int8_t*)coeffmap + c*dtype_size, (int8_t*)tkin->data + idx*dtype_size, dtype_size);
+				memcpy((int8_t*)coeffmap + c*dtype_size, (const int8_t*)tkin_data + idx*dtype_size, dtype_size);
 				tkin_cids[idx] = c;
 				c++;
 			}
@@ -2845,12 +2881,12 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 				for (int l = k; l < nsites; l++) {  // k <= l
 					const int idx = ((i*nsites + j)*nsites + k)*nsites + l;
 					// if optimize == false, retain a universal mapping between 'gint' and 'coeffmap', independent of zero entries
-					if (optimize && numeric_is_zero(gint0.dtype, (int8_t*)gint0.data + idx*dtype_size)) {
+					if (optimize && numeric_is_zero(gint0.dtype, (const int8_t*)gint0_data + idx*dtype_size)) {
 						// filter out zero coefficients
 						gint0_cids[idx] = CID_ZERO;
 					}
 					else {
-						memcpy((int8_t*)coeffmap + c*dtype_size, (int8_t*)gint0.data + idx*dtype_size, dtype_size);
+						memcpy((int8_t*)coeffmap + c*dtype_size, (const int8_t*)gint0_data + idx*dtype_size, dtype_size);
 						gint0_cids[idx] = c;
 						c++;
 					}
@@ -2864,12 +2900,12 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 				for (int l = k; l < nsites; l++) {  // k <= l
 					const int idx = ((i*nsites + j)*nsites + k)*nsites + l;
 					// if optimize == false, retain a universal mapping between 'gint' and 'coeffmap', independent of zero entries
-					if (optimize && numeric_is_zero(gint1.dtype, (int8_t*)gint1.data + idx*dtype_size)) {
+					if (optimize && numeric_is_zero(gint1.dtype, (const int8_t*)gint1_data + idx*dtype_size)) {
 						// filter out zero coefficients
 						gint1_cids[idx] = CID_ZERO;
 					}
 					else {
-						memcpy((int8_t*)coeffmap + c*dtype_size, (int8_t*)gint1.data + idx*dtype_size, dtype_size);
+						memcpy((int8_t*)coeffmap + c*dtype_size, (const int8_t*)gint1_data + idx*dtype_size, dtype_size);
 						gint1_cids[idx] = c;
 						c++;
 					}
@@ -2980,6 +3016,11 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 	ct_free(gint1_cids);
 	ct_free(gint0_cids);
 	ct_free(tkin_cids);
+	#ifdef CT_ENABLE_GPU
+	ct_free(gint1_data);
+	ct_free(gint0_data);
+	ct_free(tkin_data);
+	#endif
 	delete_dense_tensor(&gint1);
 	delete_dense_tensor(&gint0);
 }
@@ -2992,7 +3033,7 @@ void construct_spin_molecular_hamiltonian_mpo_assembly(const struct dense_tensor
 /// H = \left(\sum_{i=1}^L \mathrm{coeffc}_i a^{\dagger}_i\right) \left(\sum_{j=1}^L \mathrm{coeffa}_j a_j\right)
 /// \f]
 ///
-void construct_quadratic_fermionic_mpo_assembly(const int nsites, const double* coeffc, const double* coeffa, struct mpo_assembly* assembly)
+void construct_quadratic_fermionic_mpo_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites, const double* coeffc, const double* coeffa, struct mpo_assembly* assembly)
 {
 	assert(nsites >= 1);
 
@@ -3008,7 +3049,7 @@ void construct_quadratic_fermionic_mpo_assembly(const int nsites, const double* 
 	// operator map
 	assembly->num_local_ops = NUM_MOLECULAR_OID;
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
-	create_molecular_hamiltonian_operator_map(assembly->dtype, assembly->opmap);
+	create_molecular_hamiltonian_operator_map(CT_GPU_CTX_ARG(ctx) assembly->dtype, assembly->opmap);
 
 	// coefficient map
 	assembly->num_coeffs = 2 + 3 * nsites;
@@ -3168,7 +3209,7 @@ void construct_quadratic_fermionic_mpo_assembly(const int nsites, const double* 
 /// H = \left(\sum_{i=1}^L \mathrm{coeffc}_i a^{\dagger}_{i,\sigma}\right) \left(\sum_{j=1}^L \mathrm{coeffa}_j a_{j,\sigma}\right)
 /// \f]
 ///
-void construct_quadratic_spin_fermionic_mpo_assembly(const int nsites, const double* coeffc, const double* coeffa, const int sigma, struct mpo_assembly* assembly)
+void construct_quadratic_spin_fermionic_mpo_assembly(CT_GPU_CTX_PARAM(ctx) const int nsites, const double* coeffc, const double* coeffa, const int sigma, struct mpo_assembly* assembly)
 {
 	assert(nsites >= 1);
 	assert(sigma == 0 || sigma == 1);
@@ -3201,7 +3242,7 @@ void construct_quadratic_spin_fermionic_mpo_assembly(const int nsites, const dou
 	assembly->num_local_ops = 12;
 	assembly->opmap = ct_malloc(assembly->num_local_ops * sizeof(struct dense_tensor));
 	struct dense_tensor opmap_single[NUM_MOLECULAR_OID];
-	create_molecular_hamiltonian_operator_map(assembly->dtype, opmap_single);
+	create_molecular_hamiltonian_operator_map(CT_GPU_CTX_ARG(ctx) assembly->dtype, opmap_single);
 	dense_tensor_kronecker_product(&opmap_single[MOLECULAR_OID_I], &opmap_single[MOLECULAR_OID_I], &assembly->opmap[OID_Id]);
 	dense_tensor_kronecker_product(&opmap_single[MOLECULAR_OID_I], &opmap_single[MOLECULAR_OID_C], &assembly->opmap[OID_IC]);
 	dense_tensor_kronecker_product(&opmap_single[MOLECULAR_OID_I], &opmap_single[MOLECULAR_OID_A], &assembly->opmap[OID_IA]);

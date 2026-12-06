@@ -28,7 +28,19 @@ int main()
 	ct_verbosity = CT_VERBOSITY_BASIC;
 
 	logprint(ct_logo);
-	logprint("Git version: %s\n\n", CT_GIT_VERSION);
+	logprint("Git version: %s\n", CT_GIT_VERSION);
+
+	#ifdef CT_ENABLE_GPU
+	// GPU device context
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		logerror("creating GPU context failed\n");
+		return -1;
+	}
+	logprint("GPU support enabled\n");
+	#endif
+
+	logprint("\n");
 
 	// number of spin-endowed lattice sites (local dimension is 4)
 	const int nsites = 6;
@@ -53,7 +65,7 @@ int main()
 	struct mpo hamiltonian;
 	{
 		struct mpo_assembly assembly;
-		construct_fermi_hubbard_1d_mpo_assembly(nsites, t, u, mu, &assembly);
+		construct_fermi_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, t, u, mu, &assembly);
 		mpo_from_assembly(&assembly, &hamiltonian);
 		delete_mpo_assembly(&assembly);
 	}
@@ -68,7 +80,7 @@ int main()
 		struct rng_state rng_state;
 		seed_rng_state(42, &rng_state);
 
-		construct_random_mps(hamiltonian.a[0].dtype, hamiltonian.nsites, hamiltonian.d, hamiltonian.symm, hamiltonian.qsite, qnum_sector, max_vdim, &rng_state, &psi);
+		construct_random_mps(CT_GPU_CTX_ARG(ctx) hamiltonian.a[0].dtype, hamiltonian.nsites, hamiltonian.d, hamiltonian.symm, hamiltonian.qsite, qnum_sector, max_vdim, &rng_state, &psi);
 		if (!mps_is_consistent(&psi)) {
 			logerror("internal MPS consistency check failed");
 			return -1;
@@ -124,7 +136,11 @@ int main()
 		logerror("computing reference eigenvalues failed");
 		return -3;
 	}
-	const double en_ref = ((double*)w_ref.data)[0];
+	// copy eigenvalues to host memory (downloading them from GPU memory if GPU support is enabled)
+	double* w_ref_data = ct_malloc(dense_tensor_num_elements(&w_ref) * sizeof(double));
+	dense_tensor_copy_to_host(&w_ref, w_ref_data);
+	const double en_ref = w_ref_data[0];
+	ct_free(w_ref_data);
 	logprint("reference ground state energy: %.15g\n", en_ref);
 
 	logprint("energy after each DMRG sweep:\n");
@@ -137,6 +153,10 @@ int main()
 	delete_dmrg_twosite_info(&info);
 	delete_mps(&psi);
 	delete_mpo(&hamiltonian);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	if (fd_log != NULL)
 	{

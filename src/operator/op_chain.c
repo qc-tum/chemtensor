@@ -85,7 +85,7 @@ void op_chain_to_matrix(const struct op_chain* chain, const ct_long d, const int
 	// leading identity matrices times coefficient
 	const ct_long d0 = ipow(d, chain->istart);
 	const ct_long dim0[2] = { d0, d0 };
-	allocate_dense_tensor(dtype, 2, dim0, a);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(opmap[0].ctx) dtype, 2, dim0, a);
 	dense_tensor_set_identity(a);
 	switch (dtype)
 	{
@@ -136,7 +136,7 @@ void op_chain_to_matrix(const struct op_chain* chain, const ct_long d, const int
 	const ct_long d1 = ipow(d, n_trail);
 	const ct_long dim1[2] = { d1, d1 };
 	struct dense_tensor id_trail;
-	allocate_dense_tensor(dtype, 2, dim1, &id_trail);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) dtype, 2, dim1, &id_trail);
 	dense_tensor_set_identity(&id_trail);
 	struct dense_tensor tmp = *a;  // copy internal data pointers
 	dense_tensor_kronecker_product(&tmp, &id_trail, a);

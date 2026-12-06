@@ -52,17 +52,27 @@ int construct_thc_spin_molecular_hamiltonian(const struct dense_tensor* restrict
 	dense_tensor_transpose(perm, &hamiltonian->u_kin, &u_kin_t);
 	assert(u_kin_t.dtype == CT_DOUBLE_REAL);
 	assert(u_kin_t.dim[0] == nsites && u_kin_t.dim[1] == nsites);
+	// entries in host memory (required for constructing the MPO assemblies)
+	#ifndef CT_ENABLE_GPU
+	const double* u_kin_t_data = u_kin_t.data;
+	#else
+	double* u_kin_t_data = ct_malloc(nsites * nsites * sizeof(double));
+	dense_tensor_copy_to_host(&u_kin_t, u_kin_t_data);
+	#endif
 	for (int i = 0; i < nsites; i++)
 	{
 		for (int sigma = 0; sigma < 2; sigma++)
 		{
-			const double* coeff = &((double*)u_kin_t.data)[i*nsites];
+			const double* coeff = &u_kin_t_data[i*nsites];
 			struct mpo_assembly assembly;
-			construct_quadratic_spin_fermionic_mpo_assembly(nsites, coeff, coeff, sigma, &assembly);
+			construct_quadratic_spin_fermionic_mpo_assembly(CT_GPU_CTX_ARG(tkin->ctx) nsites, coeff, coeff, sigma, &assembly);
 			mpo_from_assembly(&assembly, &hamiltonian->mpo_kin[2*i + sigma]);
 			delete_mpo_assembly(&assembly);
 		}
 	}
+	#ifdef CT_ENABLE_GPU
+	ct_free(u_kin_t_data);
+	#endif
 	delete_dense_tensor(&u_kin_t);
 
 	// elementary MPOs for the interaction (Coulomb) term in THC representation
@@ -71,17 +81,27 @@ int construct_thc_spin_molecular_hamiltonian(const struct dense_tensor* restrict
 	dense_tensor_transpose(perm, &hamiltonian->thc_transform, &thc_transform_t);
 	assert(thc_transform_t.dtype == CT_DOUBLE_REAL);
 	assert(thc_transform_t.dim[0] == thc_rank && thc_transform_t.dim[1] == nsites);
+	// entries in host memory (required for constructing the MPO assemblies)
+	#ifndef CT_ENABLE_GPU
+	const double* thc_transform_t_data = thc_transform_t.data;
+	#else
+	double* thc_transform_t_data = ct_malloc(thc_rank * nsites * sizeof(double));
+	dense_tensor_copy_to_host(&thc_transform_t, thc_transform_t_data);
+	#endif
 	for (int mu = 0; mu < thc_rank; mu++)
 	{
 		for (int sigma = 0; sigma < 2; sigma++)
 		{
-			const double* coeff = &((double*)thc_transform_t.data)[mu*nsites];
+			const double* coeff = &thc_transform_t_data[mu*nsites];
 			struct mpo_assembly assembly;
-			construct_quadratic_spin_fermionic_mpo_assembly(nsites, coeff, coeff, sigma, &assembly);
+			construct_quadratic_spin_fermionic_mpo_assembly(CT_GPU_CTX_ARG(tkin->ctx) nsites, coeff, coeff, sigma, &assembly);
 			mpo_from_assembly(&assembly, &hamiltonian->mpo_thc[2*mu + sigma]);
 			delete_mpo_assembly(&assembly);
 		}
 	}
+	#ifdef CT_ENABLE_GPU
+	ct_free(thc_transform_t_data);
+	#endif
 	delete_dense_tensor(&thc_transform_t);
 
 	return 0;
@@ -139,9 +159,20 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 
 	struct trunc_info* info = ct_malloc(nsites * sizeof(struct trunc_info));
 
+	// kinetic eigenvalues and THC kernel in host memory (used as scaling factors)
+	assert(hamiltonian->en_kin.dtype     == CT_DOUBLE_REAL);
+	assert(hamiltonian->thc_kernel.dtype == CT_DOUBLE_REAL);
+	#ifndef CT_ENABLE_GPU
+	const double* en_kin_data     = hamiltonian->en_kin.data;
+	const double* thc_kernel_data = hamiltonian->thc_kernel.data;
+	#else
+	double* en_kin_data     = ct_malloc(nsites * sizeof(double));
+	double* thc_kernel_data = ct_malloc(thc_rank * thc_rank * sizeof(double));
+	dense_tensor_copy_to_host(&hamiltonian->en_kin,     en_kin_data);
+	dense_tensor_copy_to_host(&hamiltonian->thc_kernel, thc_kernel_data);
+	#endif
+
 	// kinetic term
-	assert(hamiltonian->en_kin.dtype == CT_DOUBLE_REAL);
-	const double* en_kin_data = hamiltonian->en_kin.data;
 	for (int i = 0; i < nsites; i++)
 	{
 		for (int sigma = 0; sigma < 2; sigma++)
@@ -151,6 +182,11 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 			double trunc_scale;
 			int ret = mps_compress_rescale(tol, max_vdim, MPS_ORTHONORMAL_LEFT, &kin_psi, &trunc_scale, info);
 			if (ret < 0) {
+				#ifdef CT_ENABLE_GPU
+				ct_free(thc_kernel_data);
+				ct_free(en_kin_data);
+				#endif
+				ct_free(info);
 				return ret;
 			}
 			assert(kin_psi.a[kin_psi.nsites - 1].dtype == CT_DOUBLE_REAL);
@@ -166,6 +202,11 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 				double trunc_scale;
 				int ret = mps_compress_rescale(tol, max_vdim, MPS_ORTHONORMAL_LEFT, &tmp, &trunc_scale, info);
 				if (ret < 0) {
+					#ifdef CT_ENABLE_GPU
+					ct_free(thc_kernel_data);
+					ct_free(en_kin_data);
+					#endif
+					ct_free(info);
 					return ret;
 				}
 				*h_psi = tmp;  // copy internal data pointers
@@ -178,8 +219,6 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 	}
 
 	// interaction term
-	assert(hamiltonian->thc_kernel.dtype == CT_DOUBLE_REAL);
-	const double* thc_kernel_data = hamiltonian->thc_kernel.data;
 	for (int nu = 0; nu < thc_rank; nu++)
 	{
 		for (int tau = 0; tau < 2; tau++)
@@ -189,6 +228,11 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 			double trunc_scale;
 			int ret = mps_compress_rescale(tol, max_vdim, MPS_ORTHONORMAL_LEFT, &thc1_psi, &trunc_scale, info);
 			if (ret < 0) {
+				#ifdef CT_ENABLE_GPU
+				ct_free(thc_kernel_data);
+				ct_free(en_kin_data);
+				#endif
+				ct_free(info);
 				return ret;
 			}
 			for (int mu = 0; mu < thc_rank; mu++)
@@ -205,6 +249,11 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 					double trunc_scale;
 					int ret = mps_compress_rescale(tol, max_vdim, MPS_ORTHONORMAL_LEFT, &thc2_psi, &trunc_scale, info);
 					if (ret < 0) {
+						#ifdef CT_ENABLE_GPU
+						ct_free(thc_kernel_data);
+						ct_free(en_kin_data);
+						#endif
+						ct_free(info);
 						return ret;
 					}
 
@@ -215,6 +264,11 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 					delete_mps(h_psi);
 					ret = mps_compress_rescale(tol, max_vdim, MPS_ORTHONORMAL_LEFT, &tmp, &trunc_scale, info);
 					if (ret < 0) {
+						#ifdef CT_ENABLE_GPU
+						ct_free(thc_kernel_data);
+						ct_free(en_kin_data);
+						#endif
+						ct_free(info);
 						return ret;
 					}
 					*h_psi = tmp;  // copy internal data pointers
@@ -227,6 +281,10 @@ int apply_thc_spin_molecular_hamiltonian(const struct thc_spin_molecular_hamilto
 		}
 	}
 
+	#ifdef CT_ENABLE_GPU
+	ct_free(thc_kernel_data);
+	ct_free(en_kin_data);
+	#endif
 	ct_free(info);
 
 	const uint64_t tick_end = (ct_verbosity == CT_VERBOSITY_TIMING ? get_time_ticks() : 0);
@@ -251,8 +309,16 @@ int thc_spin_molecular_hamiltonian_to_matrix(const struct thc_spin_molecular_ham
 	const int nsites   = (int)hamiltonian->tkin.dim[0];
 	const int thc_rank = (int)hamiltonian->thc_kernel.dim[0];
 
-	// kinetic term
+	// kinetic eigenvalues in host memory (used as scaling factors)
+	assert(hamiltonian->en_kin.dtype == CT_DOUBLE_REAL);
+	#ifndef CT_ENABLE_GPU
 	const double* en_kin_data = hamiltonian->en_kin.data;
+	#else
+	double* en_kin_data = ct_malloc(nsites * sizeof(double));
+	dense_tensor_copy_to_host(&hamiltonian->en_kin, en_kin_data);
+	#endif
+
+	// kinetic term
 	for (int i = 0; i < nsites; i++)
 	{
 		for (int sigma = 0; sigma < 2; sigma++)
@@ -273,6 +339,9 @@ int thc_spin_molecular_hamiltonian_to_matrix(const struct thc_spin_molecular_ham
 			}
 		}
 	}
+	#ifdef CT_ENABLE_GPU
+	ct_free(en_kin_data);
+	#endif
 
 	// convert individual THC MPOs to sparse matrices
 	struct block_sparse_tensor* mat_thc = ct_malloc(2*thc_rank * sizeof(struct block_sparse_tensor));
@@ -290,9 +359,18 @@ int thc_spin_molecular_hamiltonian_to_matrix(const struct thc_spin_molecular_ham
 	assert(u_kernel.dtype      == CT_DOUBLE_REAL);
 	assert(lambda_kernel.dtype == CT_DOUBLE_REAL);
 
-	// add interaction terms
-	const double* u_kernel_data = u_kernel.data;
+	// eigenvectors and eigenvalues of the THC kernel in host memory (used as scaling factors)
+	#ifndef CT_ENABLE_GPU
+	const double* u_kernel_data      = u_kernel.data;
 	const double* lambda_kernel_data = lambda_kernel.data;
+	#else
+	double* u_kernel_data      = ct_malloc(thc_rank * thc_rank * sizeof(double));
+	double* lambda_kernel_data = ct_malloc(thc_rank * sizeof(double));
+	dense_tensor_copy_to_host(&u_kernel,      u_kernel_data);
+	dense_tensor_copy_to_host(&lambda_kernel, lambda_kernel_data);
+	#endif
+
+	// add interaction terms
 	for (int nu = 0; nu < thc_rank; nu++)
 	{
 		struct block_sparse_tensor g;
@@ -335,6 +413,10 @@ int thc_spin_molecular_hamiltonian_to_matrix(const struct thc_spin_molecular_ham
 		delete_block_sparse_tensor(&g2);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	ct_free(lambda_kernel_data);
+	ct_free(u_kernel_data);
+	#endif
 	delete_dense_tensor(&lambda_kernel);
 	delete_dense_tensor(&u_kernel);
 

@@ -1192,8 +1192,8 @@ def _tensor_trace_impl[dtype: DType, is_complex: Bool](ctx: Handle, ndim: c_int,
     ref context = _context(ctx)
     if not result:
         raise Error("invalid 'result' (NULL pointer)")
-    if ndim < 1 or ndim > _max_rank:
-        raise Error("tensor degree must be between 1 and ", _max_rank, ", received ", ndim)
+    if ndim < 1 or ndim > _max_degree:
+        raise Error("tensor degree must be between 1 and ", _max_degree, ", received ", ndim)
     var d = Int(ndim)
     var tdim = _read_dims(d, tdim_ptr, "tdim")
     # the actual dimensions are the leading entries tdim[0], ..., tdim[d - 1]
@@ -1285,8 +1285,8 @@ def _set_identity_impl[dtype: DType, is_complex: Bool](ctx: Handle, ndim: c_int,
     Set the tensor of degree 'ndim' with dimensions 'tdim_ptr' (all equal) to the identity operator.
     """
     ref context = _context(ctx)
-    if ndim < 1 or ndim > _max_rank:
-        raise Error("tensor degree must be between 1 and ", _max_rank, ", received ", ndim)
+    if ndim < 1 or ndim > _max_degree:
+        raise Error("tensor degree must be between 1 and ", _max_degree, ", received ", ndim)
     var d = Int(ndim)
     var tdim = _read_dims(d, tdim_ptr, "tdim")
     var n = Int(tdim[0])
@@ -1497,7 +1497,7 @@ def cyclic_partial_trace_update(ctx: Handle, dtype: c_int, m: Int64, n: Int64, t
 #
 # Kronecker product
 #
-# Kronecker product of two tensors s and t of the same rank d: r has dimensions r.dim[k] = s.dim[k] t.dim[k], and
+# Kronecker product of two tensors s and t of the same degree d: r has dimensions r.dim[k] = s.dim[k] t.dim[k], and
 #
 #   r[r_0, ..., r_{d-1}] = s[i_0, ..., i_{d-1}] t[j_0, ..., j_{d-1}],  r_k = i_k t.dim[k] + j_k.
 #
@@ -1506,13 +1506,13 @@ def cyclic_partial_trace_update(ctx: Handle, dtype: c_int, m: Int64, n: Int64, t
 # The kernel is limited by integer division (emulated in software on GPUs), hence padded axes
 # are skipped, each axis uses only two divisions, and 32-bit index arithmetic is used whenever
 # the output size permits (about 8x faster than a straightforward 64-bit implementation).
-# Dimensions are passed as SIMD vectors of fixed length '_max_rank', with the actual dimensions as leading
+# Dimensions are passed as SIMD vectors of fixed length '_max_degree', with the actual dimensions as leading
 # entries and padded with trailing dimensions of 1 (which do not affect the row-major offsets),
-# such that a single kernel supports all ranks.
+# such that a single kernel supports all degrees.
 #
 
-comptime _max_rank = 8
-comptime _Dims = SIMD[DType.int64, _max_rank]
+comptime _max_degree = 16
+comptime _Dims = SIMD[DType.int64, _max_degree]
 
 
 def _kronecker_offsets[itype: DType](idx: Int, sdim: _Dims, tdim: _Dims, ndim: Int) -> Tuple[Int, Int]:
@@ -1529,7 +1529,7 @@ def _kronecker_offsets[itype: DType](idx: Int, sdim: _Dims, tdim: _Dims, ndim: I
     var stride_s = Scalar[itype](1)
     var stride_t = Scalar[itype](1)
     # traverse axes from last (fastest varying) to first; unrolled at compile time
-    comptime for k in reversed(range(_max_rank)):
+    comptime for k in reversed(range(_max_degree)):
         # skip trailing padded axes (same branch for all threads)
         if k < ndim:
             var sd = Scalar[itype](sdim[k])
@@ -1592,7 +1592,7 @@ def _complex_kronecker_kernel[dtype: DType, itype: DType](
 def _read_dims(ndim: Int, dims_ptr: Handle, name: StaticString) raises -> _Dims:
     """
     Read 'ndim' dimensions from the host array 'dims_ptr' (of type 'ct_long'),
-    stored as leading entries and padded with trailing dimensions of 1 to length '_max_rank'.
+    stored as leading entries and padded with trailing dimensions of 1 to length '_max_degree'.
     """
     var dims = _Dims(1)
     if ndim == 0:
@@ -1615,13 +1615,13 @@ def _kronecker_impl[dtype: DType, is_complex: Bool](
     Shared implementation of the real and complex Kronecker product.
     """
     ref context = _context(ctx)
-    if ndim < 0 or ndim > _max_rank:
-        raise Error("tensor degree must be between 0 and ", _max_rank, ", received ", ndim)
+    if ndim < 0 or ndim > _max_degree:
+        raise Error("tensor degree must be between 0 and ", _max_degree, ", received ", ndim)
     var sdim = _read_dims(Int(ndim), sdim_ptr, "sdim")
     var tdim = _read_dims(Int(ndim), tdim_ptr, "tdim")
     var ssize = 1
     var tsize = 1
-    for k in range(_max_rank):
+    for k in range(_max_degree):
         ssize *= Int(sdim[k])
         tsize *= Int(tdim[k])
     var rsize = ssize * tsize
@@ -1681,7 +1681,7 @@ def kronecker(ctx: Handle, dtype: c_int, ndim: c_int, sdim: Handle, tdim: Handle
 # Generalized transpose: the i-th axis of the output tensor 'r' is the
 # perm[i]-th axis of the input tensor 't'. Before launching the kernel, the permutation is simplified on the host:
 # axes of dimension 1 are removed, and input axes which remain consecutive and in order in the output are fused.
-# An effective rank of 1 (e.g., the identity permutation) amounts to a plain device-to-device copy. Otherwise,
+# An effective degree of 1 (e.g., the identity permutation) amounts to a plain device-to-device copy. Otherwise,
 # the kernel uses one thread per output entry (coalesced writes), converting the linear output index to the
 # multi-index and accumulating the corresponding input offset via the input strides of the output axes.
 # Since a transpose only moves data, entries are copied as 4- or 8-byte words (two words per double complex entry).
@@ -1697,7 +1697,7 @@ def kronecker(ctx: Handle, dtype: c_int, ndim: c_int, sdim: Handle, tdim: Handle
 # while copying, by flipping the sign bit of the corresponding word (IEEE negation, i.e., bitwise identical to 'conj').
 #
 
-# maximum degree of the input tensor (the effective degree after simplification must not exceed '_max_rank')
+# maximum degree of the input tensor (the effective degree after simplification must not exceed '_max_degree')
 comptime _max_transpose_ndim = 32
 
 
@@ -1734,7 +1734,7 @@ def _transpose_kernel[wtype: DType, words: Int, itype: DType, conjugate: Bool](
     var rem = Scalar[itype](idx)
     var off = Scalar[itype](0)
     # traverse output axes from last (fastest varying) to first; unrolled at compile time
-    comptime for k in reversed(range(_max_rank)):
+    comptime for k in reversed(range(_max_degree)):
         # skip trailing padded axes (same branch for all threads)
         if k < ndim:
             var d = Scalar[itype](rdim[k])
@@ -1785,7 +1785,7 @@ def _transpose_tiled_kernel[wtype: DType, words: Int, conjugate: Bool](
     # offsets of the batch in the input and output tensors
     var batch_in = 0
     var batch_out = 0
-    comptime for k in reversed(range(_max_rank)):
+    comptime for k in reversed(range(_max_degree)):
         if k < Int(nbatch_axes):
             var d = Int(batch_dims[k])
             var q = batch // d
@@ -1897,12 +1897,12 @@ def _transpose_lists[wtype: DType, words: Int, conjugate: Bool](
     comptime elem_bytes = words * size_of[Scalar[wtype]]()
     if m <= 1:
         comptime if not conjugate:
-            # effective rank 0 or 1: plain copy
+            # effective degree 0 or 1: plain copy
             var t_bytes = _borrow_buffer[DType.uint8](context, t_t, nelem * elem_bytes)
             var r_bytes = _borrow_buffer[DType.uint8](context, r_t, nelem * elem_bytes)
             context.enqueue_copy(r_bytes, t_bytes)
         else:
-            # effective rank 0 or 1 with conjugation: kernel with a single axis of unit stride
+            # effective degree 0 or 1 with conjugation: kernel with a single axis of unit stride
             var t_buf = _borrow_buffer[wtype](context, t_t, words * nelem)
             var r_buf = _borrow_buffer[wtype](context, r_t, words * nelem)
             var rdim1 = _Dims(1)
@@ -1918,8 +1918,8 @@ def _transpose_lists[wtype: DType, words: Int, conjugate: Bool](
                     r_buf, t_buf, rdim1, tstride1, Int64(1), Int64(nelem), grid_dim=_num_blocks(nelem), block_dim=_block_dim,
                 )
         return 0
-    if m > _max_rank:
-        raise Error("effective tensor degree after simplification (", m, ") exceeds the maximum of ", _max_rank)
+    if m > _max_degree:
+        raise Error("effective tensor degree after simplification (", m, ") exceeds the maximum of ", _max_degree)
 
     # fused dimensions and row-major strides of the input, in input axis order
     # (the groups sorted by their starting input axis)
@@ -2282,6 +2282,323 @@ def tensor_slice_scale(ctx: Handle, dtype: c_int, sdtype: c_int, ld: Int64, n: I
 
 # ________________________________________________________________________________________________________________________
 #
+# batched slicing
+#
+# A batch of independent slicing operations (as for 'mojo_gpu_slice', 'mojo_gpu_slice_scatter' and 'mojo_gpu_slice_scale')
+# within two common arrays t and r, computed by a single kernel launch, e.g., for slicing all dense blocks of a block-sparse tensor.
+# Each item q describes a source and a destination at element offsets within t and r, interpreted as row-major arrays of
+# dimensions ld x n x td (the full tensor) and ld x nind x td (the sliced tensor), and selects the indices ind[0], ..., ind[nind - 1]
+# along the middle axis, given as a contiguous range of a common index array (or the identity map ind[k] = k for a negative start).
+# The scaling variant additionally multiplies by the entries of a common vector s, selected by a second index range per item.
+# The metadata (item descriptions, index arrays and the list of chunks of 'chunk_size' output entries) is validated on the host
+# and copied to the GPU as a single array; each thread block processes one chunk of one item, with one thread per entry.
+#
+
+# number of entries of an item processed by one thread block
+comptime _slice_batched_chunk = _block_dim
+# number of metadata entries per item: offset in t, offset in r, ld, n, td, nind, start of indices (or -1), start of scaling indices (or -1)
+comptime _slice_batched_item_width = 8
+
+
+@always_inline
+def _slice_batched_item_entry(meta: ImmPointer[Int64, ImmutAnyOrigin], q: Int, i: Int) -> Int:
+    """
+    Entry 'i' of the description of item 'q' within the metadata array.
+    """
+    return Int(meta[unsafe_offset=_slice_batched_item_width * q + i])
+
+
+def _slice_batched_kernel[wtype: DType, words: Int, scatter: Bool](
+    r: MutPointer[Scalar[wtype], MutAnyOrigin],
+    t: ImmPointer[Scalar[wtype], ImmutAnyOrigin],
+    meta: ImmPointer[Int64, ImmutAnyOrigin],
+    ind_start: Int64,
+    chunks_start: Int64,
+):
+    """
+    Batched slicing kernel (entries copied as 'words' words of type 'wtype'): selects r[j, k, c] = t[j, ind[k], c] (gather),
+    or writes r[j, ind[k], c] = t[j, k, c] if 'scatter' is True, for the item and chunk of output entries assigned to the thread block.
+    """
+    var chunk = block_idx.x
+    var cs = Int(chunks_start)
+    var q = Int(meta[unsafe_offset=cs + 2 * chunk])
+    var e = Int(meta[unsafe_offset=cs + 2 * chunk + 1]) + thread_idx.x
+    var t_off = _slice_batched_item_entry(meta, q, 0)
+    var r_off = _slice_batched_item_entry(meta, q, 1)
+    var ld    = _slice_batched_item_entry(meta, q, 2)
+    var n     = _slice_batched_item_entry(meta, q, 3)
+    var td    = _slice_batched_item_entry(meta, q, 4)
+    var nind  = _slice_batched_item_entry(meta, q, 5)
+    var istart = _slice_batched_item_entry(meta, q, 6)
+    if e >= ld * nind * td:
+        return
+    # decompose the entry index of the sliced tensor into (j, k, c)
+    var c = e % td
+    var rest = e // td
+    var k = rest % nind
+    var j = rest // nind
+    var ik = k if istart < 0 else Int(meta[unsafe_offset=Int(ind_start) + istart + k])
+    var o = (j * n + ik) * td + c
+    comptime for w in range(words):
+        comptime if scatter:
+            r[unsafe_offset=words * (r_off + o) + w] = t[unsafe_offset=words * (t_off + e) + w]
+        else:
+            r[unsafe_offset=words * (r_off + e) + w] = t[unsafe_offset=words * (t_off + o) + w]
+
+
+def _slice_scale_batched_kernel[dtype: DType, t_complex: Bool, s_complex: Bool](
+    r: MutPointer[Scalar[dtype], MutAnyOrigin],
+    t: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    s: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    meta: ImmPointer[Int64, ImmutAnyOrigin],
+    ind_start: Int64,
+    chunks_start: Int64,
+):
+    """
+    Batched slicing kernel with scaling: r[j, k, c] = s[sind[k]] t[j, ind[k], c] for the item and chunk of output entries
+    assigned to the thread block. 'dtype' is the real component type; complex entries are stored as interleaved pairs.
+    """
+    var chunk = block_idx.x
+    var cs = Int(chunks_start)
+    var q = Int(meta[unsafe_offset=cs + 2 * chunk])
+    var e = Int(meta[unsafe_offset=cs + 2 * chunk + 1]) + thread_idx.x
+    var t_off = _slice_batched_item_entry(meta, q, 0)
+    var r_off = _slice_batched_item_entry(meta, q, 1)
+    var ld    = _slice_batched_item_entry(meta, q, 2)
+    var n     = _slice_batched_item_entry(meta, q, 3)
+    var td    = _slice_batched_item_entry(meta, q, 4)
+    var nind  = _slice_batched_item_entry(meta, q, 5)
+    var istart = _slice_batched_item_entry(meta, q, 6)
+    var sstart = _slice_batched_item_entry(meta, q, 7)
+    if e >= ld * nind * td:
+        return
+    var c = e % td
+    var rest = e // td
+    var k = rest % nind
+    var j = rest // nind
+    var ia = Int(ind_start)
+    var ik = k if istart < 0 else Int(meta[unsafe_offset=ia + istart + k])
+    var sk = Int(meta[unsafe_offset=ia + sstart + k])
+    var o = t_off + (j * n + ik) * td + c
+    var d = r_off + e
+    comptime if not t_complex:
+        r[unsafe_offset=d] = s[unsafe_offset=sk] * t[unsafe_offset=o]
+    else:
+        var t_re = t[unsafe_offset=2 * o]
+        var t_im = t[unsafe_offset=2 * o + 1]
+        comptime if s_complex:
+            # same operation order as C99 complex multiplication
+            var s_re = s[unsafe_offset=2 * sk]
+            var s_im = s[unsafe_offset=2 * sk + 1]
+            r[unsafe_offset=2 * d]     = s_re * t_re - s_im * t_im
+            r[unsafe_offset=2 * d + 1] = s_re * t_im + s_im * t_re
+        else:
+            var sv = s[unsafe_offset=sk]
+            r[unsafe_offset=2 * d]     = sv * t_re
+            r[unsafe_offset=2 * d + 1] = sv * t_im
+
+
+struct _SliceBatchedMeta(Movable):
+    """
+    Validated metadata of a batched slicing operation, as copied to the GPU, together with the required extents (in entries)
+    of the source and destination arrays.
+    """
+    var meta: List[Int64]
+    var ind_start: Int
+    var chunks_start: Int
+    var num_chunks: Int
+    var t_size: Int
+    var r_size: Int
+
+    def __init__(out self):
+        self.meta = List[Int64]()
+        self.ind_start = 0
+        self.chunks_start = 0
+        self.num_chunks = 0
+        self.t_size = 0
+        self.r_size = 0
+
+
+def _slice_batched_meta(
+    num_items: Int64, item_info: Handle, width: Int, num_ind: Int64, ind: Handle, scatter: Bool, ns: Int64,
+) raises -> _SliceBatchedMeta:
+    """
+    Validate the item descriptions 'item_info' (host array of 'width' entries per item, 7 without and 8 with scaling indices)
+    and the index array 'ind' (host array of length 'num_ind'), and assemble the metadata array. For the scaling variant ('width' = 8),
+    the scaling indices must be within [0, ns).
+    """
+    if num_items < 0 or num_ind < 0:
+        raise Error("number of items and of indices must be non-negative")
+    if num_items > 0 and not item_info:
+        raise Error("invalid 'item_info' (NULL pointer)")
+    if num_ind > 0 and not ind:
+        raise Error("invalid 'ind' (NULL pointer)")
+    var res = _SliceBatchedMeta()
+    if num_items == 0:
+        return res^
+    var pi = item_info.value().unsafe_bitcast[Int64]()
+    # item descriptions (padded to the uniform width), followed by the indices and the chunk list
+    for q in range(Int(num_items)):
+        for i in range(_slice_batched_item_width):
+            res.meta.append(pi[unsafe_offset=width * q + i] if i < width else Int64(-1))
+    res.ind_start = len(res.meta)
+    if num_ind > 0:
+        var pind = ind.value().unsafe_bitcast[Int64]()
+        for i in range(Int(num_ind)):
+            res.meta.append(pind[unsafe_offset=i])
+    res.chunks_start = len(res.meta)
+    for q in range(Int(num_items)):
+        var t_off = Int(res.meta[_slice_batched_item_width * q])
+        var r_off = Int(res.meta[_slice_batched_item_width * q + 1])
+        var ld    = Int(res.meta[_slice_batched_item_width * q + 2])
+        var n     = Int(res.meta[_slice_batched_item_width * q + 3])
+        var td    = Int(res.meta[_slice_batched_item_width * q + 4])
+        var nind  = Int(res.meta[_slice_batched_item_width * q + 5])
+        var istart = Int(res.meta[_slice_batched_item_width * q + 6])
+        var sstart = Int(res.meta[_slice_batched_item_width * q + 7])
+        if t_off < 0 or r_off < 0 or ld <= 0 or n <= 0 or td <= 0 or nind < 0:
+            raise Error("invalid description of item ", q)
+        if istart < 0:
+            # identity map
+            if nind > n:
+                raise Error("identity index map of item ", q, " exceeds the dimension ", n)
+        else:
+            if istart + nind > Int(num_ind):
+                raise Error("index range of item ", q, " exceeds the index array")
+            for k in range(nind):
+                var ik = Int(res.meta[res.ind_start + istart + k])
+                if ik < 0 or ik >= n:
+                    raise Error("index ", ik, " of item ", q, " out of range [0, ", n, ")")
+        if width == _slice_batched_item_width:
+            if sstart < 0 or sstart + nind > Int(num_ind):
+                raise Error("scaling index range of item ", q, " exceeds the index array")
+            for k in range(nind):
+                var sk = Int(res.meta[res.ind_start + sstart + k])
+                if sk < 0 or sk >= Int(ns):
+                    raise Error("scaling index ", sk, " of item ", q, " out of range [0, ", ns, ")")
+        var size_full = ld * n * td
+        var size_sliced = ld * nind * td
+        if scatter:
+            res.t_size = max(res.t_size, t_off + size_sliced)
+            res.r_size = max(res.r_size, r_off + size_full)
+        else:
+            res.t_size = max(res.t_size, t_off + size_full)
+            res.r_size = max(res.r_size, r_off + size_sliced)
+        var nchunks = (size_sliced + _slice_batched_chunk - 1) // _slice_batched_chunk
+        for ic in range(nchunks):
+            res.meta.append(Int64(q))
+            res.meta.append(Int64(ic * _slice_batched_chunk))
+        res.num_chunks += nchunks
+    if res.num_chunks > Int(Int32.MAX):
+        raise Error("number of chunks exceeds the maximum grid size")
+    return res^
+
+
+def _slice_batched_impl[wtype: DType, words: Int](
+    ctx: Handle, scatter: Bool, num_items: Int64, item_info: Handle, num_ind: Int64, ind: Handle, t_t: Handle, r_t: Handle,
+) raises -> c_int:
+    """
+    Batched slicing (gather or scatter), with entries copied as 'words' words of type 'wtype'.
+    """
+    ref context = _context(ctx)
+    var m = _slice_batched_meta(num_items, item_info, _slice_batched_item_width - 1, num_ind, ind, scatter, 0)
+    if m.num_chunks == 0:
+        return 0
+    var t_buf = _borrow_buffer[wtype](context, t_t, words * max(m.t_size, 1))
+    var r_buf = _borrow_buffer[wtype](context, r_t, words * max(m.r_size, 1))
+    # copy the metadata to a temporary GPU buffer (released in stream order after the kernel); for pageable host memory,
+    # the copy returns once the data has been staged, such that the host list may be released afterwards
+    var meta_buf = context.enqueue_create_buffer[DType.int64](len(m.meta))
+    context.enqueue_copy(meta_buf, m.meta.unsafe_ptr())
+    if scatter:
+        context.enqueue_function[_slice_batched_kernel[wtype, words, True]](
+            r_buf, t_buf, meta_buf, Int64(m.ind_start), Int64(m.chunks_start), grid_dim=m.num_chunks, block_dim=_slice_batched_chunk,
+        )
+    else:
+        context.enqueue_function[_slice_batched_kernel[wtype, words, False]](
+            r_buf, t_buf, meta_buf, Int64(m.ind_start), Int64(m.chunks_start), grid_dim=m.num_chunks, block_dim=_slice_batched_chunk,
+        )
+    return 0
+
+
+def _slice_scale_batched_impl[dtype: DType, t_complex: Bool, s_complex: Bool](
+    ctx: Handle, num_items: Int64, item_info: Handle, num_ind: Int64, ind: Handle, ns: Int64, s_t: Handle, t_t: Handle, r_t: Handle,
+) raises -> c_int:
+    """
+    Batched slicing with scaling, for real component type 'dtype'.
+    """
+    ref context = _context(ctx)
+    if ns < 0:
+        raise Error("length of the scaling vector must be non-negative")
+    var m = _slice_batched_meta(num_items, item_info, _slice_batched_item_width, num_ind, ind, False, ns)
+    if m.num_chunks == 0:
+        return 0
+    comptime tf = 2 if t_complex else 1
+    comptime sf = 2 if s_complex else 1
+    var t_buf = _borrow_buffer[dtype](context, t_t, tf * max(m.t_size, 1))
+    var r_buf = _borrow_buffer[dtype](context, r_t, tf * max(m.r_size, 1))
+    var s_buf = _borrow_buffer[dtype](context, s_t, sf * max(Int(ns), 1))
+    var meta_buf = context.enqueue_create_buffer[DType.int64](len(m.meta))
+    context.enqueue_copy(meta_buf, m.meta.unsafe_ptr())
+    context.enqueue_function[_slice_scale_batched_kernel[dtype, t_complex, s_complex]](
+        r_buf, t_buf, s_buf, meta_buf, Int64(m.ind_start), Int64(m.chunks_start), grid_dim=m.num_chunks, block_dim=_slice_batched_chunk,
+    )
+    return 0
+
+
+@export("mojo_gpu_slice_batched")
+def tensor_slice_batched(
+    ctx: Handle, dtype: c_int, scatter: c_int, num_items: Int64, item_info: Handle, num_ind: Int64, ind: Handle, t: Handle, r: Handle,
+) abi("C") -> c_int:
+    """
+    Batch of slicing operations (gather, or scatter if 'scatter' is non-zero) within the arrays 't' and 'r', as a single kernel launch;
+    see the section description above and 'gpu_linalg.h' for the layout of 'item_info'. Entries are copied as words according to
+    the size of the numeric data type 'dtype'.
+    """
+    try:
+        var sc = scatter != 0
+        if dtype == CT_SINGLE_REAL:
+            return _slice_batched_impl[DType.uint32, 1](ctx, sc, num_items, item_info, num_ind, ind, t, r)
+        if dtype == CT_DOUBLE_REAL or dtype == CT_SINGLE_COMPLEX:
+            return _slice_batched_impl[DType.uint64, 1](ctx, sc, num_items, item_info, num_ind, ind, t, r)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _slice_batched_impl[DType.uint64, 2](ctx, sc, num_items, item_info, num_ind, ind, t, r)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU batched slicing failed:", e)
+        return -1
+
+
+@export("mojo_gpu_slice_scale_batched")
+def tensor_slice_scale_batched(
+    ctx: Handle, dtype: c_int, sdtype: c_int, num_items: Int64, item_info: Handle, num_ind: Int64, ind: Handle,
+    ns: Int64, s: Handle, t: Handle, r: Handle,
+) abi("C") -> c_int:
+    """
+    Batch of slicing operations with scaling, r[j, k, c] = s[sind[k]] t[j, ind[k], c], within the arrays 't' and 'r', as a single kernel launch.
+    'dtype' is the numeric data type of 't' and 'r', and 'sdtype' that of the vector 's' of length 'ns' (either 'dtype' or the corresponding real type).
+    """
+    try:
+        if dtype == CT_SINGLE_REAL and sdtype == CT_SINGLE_REAL:
+            return _slice_scale_batched_impl[DType.float32, False, False](ctx, num_items, item_info, num_ind, ind, ns, s, t, r)
+        if dtype == CT_DOUBLE_REAL and sdtype == CT_DOUBLE_REAL:
+            return _slice_scale_batched_impl[DType.float64, False, False](ctx, num_items, item_info, num_ind, ind, ns, s, t, r)
+        if dtype == CT_SINGLE_COMPLEX and sdtype == CT_SINGLE_COMPLEX:
+            return _slice_scale_batched_impl[DType.float32, True, True](ctx, num_items, item_info, num_ind, ind, ns, s, t, r)
+        if dtype == CT_SINGLE_COMPLEX and sdtype == CT_SINGLE_REAL:
+            return _slice_scale_batched_impl[DType.float32, True, False](ctx, num_items, item_info, num_ind, ind, ns, s, t, r)
+        if dtype == CT_DOUBLE_COMPLEX and sdtype == CT_DOUBLE_COMPLEX:
+            return _slice_scale_batched_impl[DType.float64, True, True](ctx, num_items, item_info, num_ind, ind, ns, s, t, r)
+        if dtype == CT_DOUBLE_COMPLEX and sdtype == CT_DOUBLE_REAL:
+            return _slice_scale_batched_impl[DType.float64, True, False](ctx, num_items, item_info, num_ind, ind, ns, s, t, r)
+        raise Error("unsupported combination of numeric data types ", dtype, " (tensor) and ", sdtype, " (scaling vector)")
+    except e:
+        print("GPU batched slicing with scaling failed:", e)
+        return -1
+
+
+# ________________________________________________________________________________________________________________________
+#
 # block extraction
 #
 # Extraction of a sub-block of a tensor 't' of degree d by selecting the indices idx[k][0], ..., idx[k][bdim[k] - 1] along each
@@ -2319,7 +2636,7 @@ def _block_kernel[wtype: DType, words: Int, itype: DType, scatter: Bool](
     var rem = Scalar[itype](idx)
     var off = base
     # traverse axes from last (fastest varying) to first; unrolled at compile time
-    comptime for k in reversed(range(_max_rank)):
+    comptime for k in reversed(range(_max_degree)):
         # skip trailing padded axes (same branch for all threads)
         if k < ndim:
             var d = Scalar[itype](bdim[k])
@@ -2386,8 +2703,8 @@ def _block_impl[wtype: DType, words: Int, scatter: Bool](
         if bdim[k] == 1:
             base += Int(ik[unsafe_offset=0]) * tstride[k]
             continue
-        if m == _max_rank:
-            raise Error("number of axes of the block with dimension greater than 1 exceeds the maximum of ", _max_rank)
+        if m == _max_degree:
+            raise Error("number of axes of the block with dimension greater than 1 exceeds the maximum of ", _max_degree)
         eff_bdim[m] = Int64(bdim[k])
         eff_start[m] = Int64(len(table))
         for i in range(bdim[k]):
@@ -2501,7 +2818,7 @@ def _insert_block_kernel[wtype: DType, itype: DType](
     var rem = Scalar[itype](idx)
     var off = Scalar[itype](roffset)
     # traverse axes from last (fastest varying) to first; unrolled at compile time
-    comptime for k in reversed(range(_max_rank)):
+    comptime for k in reversed(range(_max_degree)):
         # skip trailing padded axes (same branch for all threads)
         if k < ndim:
             var d = Scalar[itype](tdim[k])
@@ -2552,8 +2869,8 @@ def _insert_block_lists[wtype: DType, words: Int](
     goff[last] *= words
     grdim[last] *= words
     var m = len(gdim)
-    if m > _max_rank:
-        raise Error("effective tensor degree after simplification (", m, ") exceeds the maximum of ", _max_rank)
+    if m > _max_degree:
+        raise Error("effective tensor degree after simplification (", m, ") exceeds the maximum of ", _max_degree)
 
     var tdim_eff = _Dims(1)
     var rstride = _Dims(0)
@@ -3053,8 +3370,11 @@ def _gemm[dtype: DType](
 #
 # complex matrix multiplication
 #
-# The Mojo 'matmul' supports real data types only. A complex matrix product C = alpha A B
-# with A: m x k, B: k x n is mapped to a single real matrix product
+# Two implementations, selected according to the data type and the matrix dimensions:
+#
+# (1) Mapping to a real matrix product (used for large single precision matrices): the Mojo 'matmul' supports
+# real data types only, and a complex matrix product C = alpha A B with A: m x k, B: k x n is mapped
+# to a single real matrix product
 #
 #   C' = A2 B2,  A2 = [Re(alpha A) | Im(alpha A)] (m x 2k),  B2 = [B' ; (i B)'] (2k x 2n),
 #
@@ -3063,6 +3383,12 @@ def _gemm[dtype: DType](
 # C' = Re(alpha A) B' + Im(alpha A) (i B)' = (alpha A B)'.
 # For beta != 0, the product is combined with C by a separate kernel. Transposed input matrices
 # are handled while constructing A2 and B2 (without additional passes over the data).
+#
+# (2) Native tiled kernel (used for double precision and for small single precision matrices): operates directly
+# on the interleaved complex entries, with the transpositions and the scaling by alpha and beta fused into
+# a single kernel launch without temporary memory. For small matrices, the run time of (1) is dominated by
+# the overhead of its several kernel launches, and for double precision, 'matmul' does not use specialized
+# matrix units, such that (1) amounts to the floating-point operations of four real products.
 #
 
 def _split_complex_kernel[dtype: DType, trans_a: Bool](
@@ -3178,12 +3504,460 @@ def _gemm_complex[dtype: DType](
     return 0
 
 
+# tile size of the native complex matrix multiplication kernel (thread blocks of dimensions tile x tile,
+# each thread computing one entry of C)
+comptime _cgemm_tile = 16
+# maximum size m n k of a single precision complex matrix product handled by the native kernel; larger products are mapped
+# to a real matrix product instead (measured crossover around 320^3, since 'matmul' may use reduced-precision matrix units)
+comptime _cgemm_native_max_size_single = 1 << 25
+
+
+def _cgemm_kernel[dtype: DType, trans_a: Bool, trans_b: Bool, use_beta: Bool](
+    c: MutPointer[Scalar[dtype], MutAnyOrigin],
+    a: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    b: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    alpha_re: Scalar[dtype],
+    alpha_im: Scalar[dtype],
+    beta_re: Scalar[dtype],
+    beta_im: Scalar[dtype],
+    m_dev: Int64,
+    n_dev: Int64,
+    k_dev: Int64,
+    tiles_n: Int64,
+):
+    """
+    Native complex matrix multiplication kernel C <- alpha op(A) op(B) + beta C for interleaved complex matrices,
+    with op(A): m x k (A stored as k x m matrix if 'trans_a' is True), op(B): k x n (B stored as n x k matrix if 'trans_b' is True)
+    and C: m x n. Each thread block computes a tile of C, staging tiles of op(A) and op(B) in shared memory;
+    the previous entries of C are only accessed if 'use_beta' is True.
+    """
+    comptime T = _cgemm_tile
+    var as_re = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+    var as_im = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+    var bs_re = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+    var bs_im = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+
+    # kernel arguments must have fixed-width types
+    var m = Int(m_dev)
+    var n = Int(n_dev)
+    var k = Int(k_dev)
+    var tx = thread_idx.x
+    var ty = thread_idx.y
+    # tile indices (one-dimensional grid of tiles)
+    var blk = block_idx.x
+    var ti = blk // Int(tiles_n)
+    var tj = blk - ti * Int(tiles_n)
+    var row = ti * T + ty
+    var col = tj * T + tx
+
+    var acc_re = Scalar[dtype](0)
+    var acc_im = Scalar[dtype](0)
+    var num_tiles_k = (k + T - 1) // T
+    for p in range(num_tiles_k):
+        # load tile of op(A): entry (ty, tx) corresponds to op(A)[row, p*T + tx]
+        var la = p * T + tx
+        var va_re = Scalar[dtype](0)
+        var va_im = Scalar[dtype](0)
+        if row < m and la < k:
+            var src: Int
+            comptime if trans_a:
+                src = la * m + row
+            else:
+                src = row * k + la
+            va_re = a[unsafe_offset=2 * src]
+            va_im = a[unsafe_offset=2 * src + 1]
+        as_re[unsafe_offset=ty * T + tx] = va_re
+        as_im[unsafe_offset=ty * T + tx] = va_im
+        # load tile of op(B): entry (ty, tx) corresponds to op(B)[p*T + ty, col]
+        var lb = p * T + ty
+        var vb_re = Scalar[dtype](0)
+        var vb_im = Scalar[dtype](0)
+        if lb < k and col < n:
+            var src: Int
+            comptime if trans_b:
+                src = col * k + lb
+            else:
+                src = lb * n + col
+            vb_re = b[unsafe_offset=2 * src]
+            vb_im = b[unsafe_offset=2 * src + 1]
+        bs_re[unsafe_offset=ty * T + tx] = vb_re
+        bs_im[unsafe_offset=ty * T + tx] = vb_im
+        # all threads must reach the barrier
+        barrier()
+        comptime for l in range(T):
+            var x_re = as_re[unsafe_offset=ty * T + l]
+            var x_im = as_im[unsafe_offset=ty * T + l]
+            var y_re = bs_re[unsafe_offset=l * T + tx]
+            var y_im = bs_im[unsafe_offset=l * T + tx]
+            acc_re += x_re * y_re - x_im * y_im
+            acc_im += x_re * y_im + x_im * y_re
+        # tiles must not be overwritten before all threads have finished reading them
+        barrier()
+
+    if row < m and col < n:
+        var r_re = alpha_re * acc_re - alpha_im * acc_im
+        var r_im = alpha_re * acc_im + alpha_im * acc_re
+        var dst = row * n + col
+        comptime if use_beta:
+            var c_re = c[unsafe_offset=2 * dst]
+            var c_im = c[unsafe_offset=2 * dst + 1]
+            r_re += beta_re * c_re - beta_im * c_im
+            r_im += beta_re * c_im + beta_im * c_re
+        c[unsafe_offset=2 * dst] = r_re
+        c[unsafe_offset=2 * dst + 1] = r_im
+
+
+def _enqueue_cgemm[dtype: DType, trans_a: Bool, trans_b: Bool](
+    context: DeviceContext, m: Int64, n: Int64, k: Int64,
+    alpha_re: Scalar[dtype], alpha_im: Scalar[dtype], a_buf: DeviceBuffer[dtype], b_buf: DeviceBuffer[dtype],
+    beta_re: Scalar[dtype], beta_im: Scalar[dtype], c_buf: DeviceBuffer[dtype],
+) raises:
+    """
+    Enqueue the native complex matrix multiplication kernel (a single kernel launch).
+    """
+    comptime T = _cgemm_tile
+    var tiles_m = (Int(m) + T - 1) // T
+    var tiles_n = (Int(n) + T - 1) // T
+    var num_blocks = tiles_m * tiles_n
+    if num_blocks == 0:
+        return
+    if beta_re == 0 and beta_im == 0:
+        context.enqueue_function[_cgemm_kernel[dtype, trans_a, trans_b, False]](
+            c_buf, a_buf, b_buf, alpha_re, alpha_im, beta_re, beta_im, m, n, k, Int64(tiles_n),
+            grid_dim=num_blocks, block_dim=(T, T),
+        )
+    else:
+        context.enqueue_function[_cgemm_kernel[dtype, trans_a, trans_b, True]](
+            c_buf, a_buf, b_buf, alpha_re, alpha_im, beta_re, beta_im, m, n, k, Int64(tiles_n),
+            grid_dim=num_blocks, block_dim=(T, T),
+        )
+
+
+def _gemm_complex_native[dtype: DType](
+    ctx: Handle, trans_a: Bool, trans_b: Bool, m: Int64, n: Int64, k: Int64,
+    alpha_re: Scalar[dtype], alpha_im: Scalar[dtype], a_mat: Handle, b_mat: Handle,
+    beta_re: Scalar[dtype], beta_im: Scalar[dtype], c_mat: Handle,
+) -> c_int:
+    """
+    Complex matrix multiplication C <- alpha op(A) op(B) + beta C using the native complex kernel
+    (no temporary memory, a single kernel launch).
+    """
+    try:
+        ref context = _context(ctx)
+        var a_buf = _borrow_buffer[dtype](context, a_mat, 2 * _num_elements(m, k))
+        var b_buf = _borrow_buffer[dtype](context, b_mat, 2 * _num_elements(k, n))
+        var c_buf = _borrow_buffer[dtype](context, c_mat, 2 * _num_elements(m, n))
+        if trans_a:
+            if trans_b:
+                _enqueue_cgemm[dtype, True, True](context, m, n, k, alpha_re, alpha_im, a_buf, b_buf, beta_re, beta_im, c_buf)
+            else:
+                _enqueue_cgemm[dtype, True, False](context, m, n, k, alpha_re, alpha_im, a_buf, b_buf, beta_re, beta_im, c_buf)
+        else:
+            if trans_b:
+                _enqueue_cgemm[dtype, False, True](context, m, n, k, alpha_re, alpha_im, a_buf, b_buf, beta_re, beta_im, c_buf)
+            else:
+                _enqueue_cgemm[dtype, False, False](context, m, n, k, alpha_re, alpha_im, a_buf, b_buf, beta_re, beta_im, c_buf)
+    except e:
+        print("GPU complex matrix multiplication failed:", e)
+        return -1
+    return 0
+
+
+# ________________________________________________________________________________________________________________________
+#
+# grouped matrix multiplication
+#
+# A group of independent matrix products C_p <- alpha sum_q op(A_q) op(B_q) + beta C_p, p = 0, ..., num_out - 1,
+# where the sum runs over the contributions q assigned to output matrix p, computed by a single kernel launch.
+# All matrices are stored contiguously (row-major) at element offsets within three common arrays A, B and C,
+# as for the blocks of block-sparse tensors. Each thread block computes one tile of one output matrix
+# and accumulates all its contributions in registers (deterministic summation order, no atomic operations).
+# The kernel operates directly on the (interleaved complex) entries, analogous to the native complex kernel above.
+#
+
+def _gemm_grouped_kernel[dtype: DType, cplx: Bool, trans_a: Bool, trans_b: Bool, use_beta: Bool](
+    c: MutPointer[Scalar[dtype], MutAnyOrigin],
+    a: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    b: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    meta: ImmPointer[Int64, ImmutAnyOrigin],
+    contribs_start: Int64,
+    tiles_start: Int64,
+    alpha_re: Scalar[dtype],
+    alpha_im: Scalar[dtype],
+    beta_re: Scalar[dtype],
+    beta_im: Scalar[dtype],
+):
+    """
+    Grouped matrix multiplication kernel, with the metadata array 'meta' consisting of the output descriptions 'outs'
+    (starting at index 0), the contributions 'contribs' (starting at 'contribs_start') and the tiles (starting at 'tiles_start'):
+    thread block 'tile' computes the tile tiles[2*tile + 1] (row-major enumeration of the tiles) of output matrix p = tiles[2*tile],
+    described by outs[5*p : 5*p + 5] = (offset of C_p, m, n, index of first contribution, number of contributions),
+    with contributions contribs[3*q : 3*q + 3] = (offset of A_q, offset of B_q, k).
+    Offsets are in units of (real or complex) entries; op(A_q): m x k (A_q stored as k x m matrix if 'trans_a' is True),
+    op(B_q): k x n (B_q stored as n x k matrix if 'trans_b' is True). Previous entries of C are only accessed if 'use_beta' is True.
+    """
+    comptime T = _cgemm_tile
+    comptime words = 2 if cplx else 1
+    var as_re = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+    var bs_re = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+    var as_im = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+    var bs_im = unsafe_stack_allocation[T * T, Scalar[dtype], address_space=.SHARED]()
+
+    var tx = thread_idx.x
+    var ty = thread_idx.y
+    var tile = block_idx.x
+    var ts = Int(tiles_start)
+    var cs = Int(contribs_start)
+    var p = Int(meta[unsafe_offset=ts + 2 * tile])
+    var local = Int(meta[unsafe_offset=ts + 2 * tile + 1])
+    var c_off = Int(meta[unsafe_offset=5 * p])
+    var m = Int(meta[unsafe_offset=5 * p + 1])
+    var n = Int(meta[unsafe_offset=5 * p + 2])
+    var q_start = Int(meta[unsafe_offset=5 * p + 3])
+    var q_count = Int(meta[unsafe_offset=5 * p + 4])
+    var tiles_n = (n + T - 1) // T
+    var ti = local // tiles_n
+    var tj = local - ti * tiles_n
+    var row = ti * T + ty
+    var col = tj * T + tx
+
+    var acc_re = Scalar[dtype](0)
+    var acc_im = Scalar[dtype](0)
+    # the loop bounds are the same for all threads of the block (required for the barriers)
+    for q in range(q_start, q_start + q_count):
+        var a_off = Int(meta[unsafe_offset=cs + 3 * q])
+        var b_off = Int(meta[unsafe_offset=cs + 3 * q + 1])
+        var k = Int(meta[unsafe_offset=cs + 3 * q + 2])
+        var num_tiles_k = (k + T - 1) // T
+        for pk in range(num_tiles_k):
+            # load tile of op(A_q): entry (ty, tx) corresponds to op(A_q)[row, pk*T + tx]
+            var la = pk * T + tx
+            var va_re = Scalar[dtype](0)
+            var va_im = Scalar[dtype](0)
+            if row < m and la < k:
+                var src: Int
+                comptime if trans_a:
+                    src = a_off + la * m + row
+                else:
+                    src = a_off + row * k + la
+                va_re = a[unsafe_offset=words * src]
+                comptime if cplx:
+                    va_im = a[unsafe_offset=words * src + 1]
+            as_re[unsafe_offset=ty * T + tx] = va_re
+            comptime if cplx:
+                as_im[unsafe_offset=ty * T + tx] = va_im
+            # load tile of op(B_q): entry (ty, tx) corresponds to op(B_q)[pk*T + ty, col]
+            var lb = pk * T + ty
+            var vb_re = Scalar[dtype](0)
+            var vb_im = Scalar[dtype](0)
+            if lb < k and col < n:
+                var src: Int
+                comptime if trans_b:
+                    src = b_off + col * k + lb
+                else:
+                    src = b_off + lb * n + col
+                vb_re = b[unsafe_offset=words * src]
+                comptime if cplx:
+                    vb_im = b[unsafe_offset=words * src + 1]
+            bs_re[unsafe_offset=ty * T + tx] = vb_re
+            comptime if cplx:
+                bs_im[unsafe_offset=ty * T + tx] = vb_im
+            # all threads must reach the barrier
+            barrier()
+            comptime for l in range(T):
+                var x_re = as_re[unsafe_offset=ty * T + l]
+                var y_re = bs_re[unsafe_offset=l * T + tx]
+                comptime if cplx:
+                    var x_im = as_im[unsafe_offset=ty * T + l]
+                    var y_im = bs_im[unsafe_offset=l * T + tx]
+                    acc_re += x_re * y_re - x_im * y_im
+                    acc_im += x_re * y_im + x_im * y_re
+                else:
+                    acc_re += x_re * y_re
+            # tiles must not be overwritten before all threads have finished reading them
+            barrier()
+
+    if row < m and col < n:
+        var dst = c_off + row * n + col
+        comptime if cplx:
+            var r_re = alpha_re * acc_re - alpha_im * acc_im
+            var r_im = alpha_re * acc_im + alpha_im * acc_re
+            comptime if use_beta:
+                var c_re = c[unsafe_offset=2 * dst]
+                var c_im = c[unsafe_offset=2 * dst + 1]
+                r_re += beta_re * c_re - beta_im * c_im
+                r_im += beta_re * c_im + beta_im * c_re
+            c[unsafe_offset=2 * dst] = r_re
+            c[unsafe_offset=2 * dst + 1] = r_im
+        else:
+            var r = alpha_re * acc_re
+            comptime if use_beta:
+                r += beta_re * c[unsafe_offset=dst]
+            c[unsafe_offset=dst] = r
+
+
+def _enqueue_gemm_grouped[dtype: DType, cplx: Bool, trans_a: Bool, trans_b: Bool](
+    context: DeviceContext, num_tiles: Int, c_buf: DeviceBuffer[dtype], a_buf: DeviceBuffer[dtype], b_buf: DeviceBuffer[dtype],
+    meta_buf: DeviceBuffer[DType.int64], contribs_start: Int, tiles_start: Int,
+    alpha_re: Scalar[dtype], alpha_im: Scalar[dtype], beta_re: Scalar[dtype], beta_im: Scalar[dtype],
+) raises:
+    """
+    Enqueue the grouped matrix multiplication kernel, selecting the variant according to whether beta is zero.
+    """
+    comptime T = _cgemm_tile
+    if beta_re == 0 and beta_im == 0:
+        context.enqueue_function[_gemm_grouped_kernel[dtype, cplx, trans_a, trans_b, False]](
+            c_buf, a_buf, b_buf, meta_buf, Int64(contribs_start), Int64(tiles_start), alpha_re, alpha_im, beta_re, beta_im,
+            grid_dim=num_tiles, block_dim=(T, T),
+        )
+    else:
+        context.enqueue_function[_gemm_grouped_kernel[dtype, cplx, trans_a, trans_b, True]](
+            c_buf, a_buf, b_buf, meta_buf, Int64(contribs_start), Int64(tiles_start), alpha_re, alpha_im, beta_re, beta_im,
+            grid_dim=num_tiles, block_dim=(T, T),
+        )
+
+
+def _gemm_grouped[dtype: DType, cplx: Bool](
+    ctx: Handle, trans_a: Bool, trans_b: Bool, num_out: Int64, out_info: Handle, num_contrib: Int64, contrib_info: Handle,
+    alpha_re: Scalar[dtype], alpha_im: Scalar[dtype], a_mat: Handle, b_mat: Handle,
+    beta_re: Scalar[dtype], beta_im: Scalar[dtype], c_mat: Handle,
+) raises -> c_int:
+    """
+    Grouped matrix multiplication (see the section description above); 'dtype' is the real data type of the entries
+    (or of their real and imaginary parts if 'cplx' is True). 'out_info' and 'contrib_info' are host arrays.
+    """
+    comptime T = _cgemm_tile
+    comptime words = 2 if cplx else 1
+    ref context = _context(ctx)
+    if num_out < 0 or num_contrib < 0:
+        raise Error("number of output matrices and of contributions must be non-negative")
+    if num_out == 0:
+        return 0
+    if not out_info:
+        raise Error("invalid 'out_info' (NULL pointer)")
+    if num_contrib > 0 and not contrib_info:
+        raise Error("invalid 'contrib_info' (NULL pointer)")
+    var po = out_info.value().unsafe_bitcast[Int64]()
+    var pc = contrib_info.value().unsafe_bitcast[Int64]() if num_contrib > 0 else po
+    # validate the metadata, determine the required extents of A, B and C, and enumerate the tiles
+    var a_size = 0
+    var b_size = 0
+    var c_size = 0
+    # metadata array: output descriptions, contributions and tiles (copied to the GPU in a single transfer)
+    var meta = List[Int64](capacity=5 * Int(num_out) + 3 * Int(num_contrib))
+    for i in range(5 * Int(num_out)):
+        meta.append(po[unsafe_offset=i])
+    var contribs_start = len(meta)
+    for i in range(3 * Int(num_contrib)):
+        meta.append(pc[unsafe_offset=i])
+    var tiles_start = len(meta)
+    for p in range(Int(num_out)):
+        var c_off = Int(po[unsafe_offset=5 * p])
+        var m = Int(po[unsafe_offset=5 * p + 1])
+        var n = Int(po[unsafe_offset=5 * p + 2])
+        var q_start = Int(po[unsafe_offset=5 * p + 3])
+        var q_count = Int(po[unsafe_offset=5 * p + 4])
+        if c_off < 0 or m <= 0 or n <= 0 or q_start < 0 or q_count < 0 or q_start + q_count > Int(num_contrib):
+            raise Error("invalid description of output matrix ", p)
+        c_size = max(c_size, c_off + m * n)
+        for q in range(q_start, q_start + q_count):
+            var a_off = Int(pc[unsafe_offset=3 * q])
+            var b_off = Int(pc[unsafe_offset=3 * q + 1])
+            var k = Int(pc[unsafe_offset=3 * q + 2])
+            if a_off < 0 or b_off < 0 or k <= 0:
+                raise Error("invalid description of contribution ", q)
+            a_size = max(a_size, a_off + m * k)
+            b_size = max(b_size, b_off + k * n)
+        var ntiles = ((m + T - 1) // T) * ((n + T - 1) // T)
+        for lt in range(ntiles):
+            meta.append(Int64(p))
+            meta.append(Int64(lt))
+    var num_tiles = (len(meta) - tiles_start) // 2
+    if num_tiles > Int(Int32.MAX):
+        raise Error("number of tiles exceeds the maximum grid size")
+    # an output matrix without contributions only requires 'a' and 'b' to be valid pointers
+    var a_buf = _borrow_buffer[dtype](context, a_mat, words * max(a_size, 1))
+    var b_buf = _borrow_buffer[dtype](context, b_mat, words * max(b_size, 1))
+    var c_buf = _borrow_buffer[dtype](context, c_mat, words * c_size)
+    # copy the metadata to a temporary GPU buffer (released in stream order after the kernel); for pageable host memory,
+    # the copy returns once the data has been staged, such that the host list may be released afterwards
+    var meta_buf = context.enqueue_create_buffer[DType.int64](len(meta))
+    context.enqueue_copy(meta_buf, meta.unsafe_ptr())
+    if trans_a:
+        if trans_b:
+            _enqueue_gemm_grouped[dtype, cplx, True, True](context, num_tiles, c_buf, a_buf, b_buf, meta_buf, contribs_start, tiles_start, alpha_re, alpha_im, beta_re, beta_im)
+        else:
+            _enqueue_gemm_grouped[dtype, cplx, True, False](context, num_tiles, c_buf, a_buf, b_buf, meta_buf, contribs_start, tiles_start, alpha_re, alpha_im, beta_re, beta_im)
+    else:
+        if trans_b:
+            _enqueue_gemm_grouped[dtype, cplx, False, True](context, num_tiles, c_buf, a_buf, b_buf, meta_buf, contribs_start, tiles_start, alpha_re, alpha_im, beta_re, beta_im)
+        else:
+            _enqueue_gemm_grouped[dtype, cplx, False, False](context, num_tiles, c_buf, a_buf, b_buf, meta_buf, contribs_start, tiles_start, alpha_re, alpha_im, beta_re, beta_im)
+    return 0
+
+
+# size m n k of a matrix product beyond which the 'matmul'-based matrix multiplication is faster than the grouped kernel
+# (measured crossovers; for float64, 'matmul' does not use specialized matrix units and the grouped kernel remains faster;
+# complex products are computed by the native complex kernel up to the sizes given above)
+comptime _gemm_grouped_max_size_float32 = 1 << 26
+comptime _gemm_grouped_max_size_unlimited = Int64.MAX
+
+
+@export("mojo_gpu_gemm_grouped_max_size")
+def gemm_grouped_max_size(dtype: c_int) abi("C") -> Int64:
+    """
+    Size m n k of a matrix product beyond which 'mojo_gpu_gemm' is expected to be faster than including the product
+    in 'mojo_gpu_gemm_grouped', for the numeric data type 'dtype' (-1 for an invalid data type).
+    """
+    if dtype == CT_SINGLE_REAL:
+        return Int64(_gemm_grouped_max_size_float32)
+    if dtype == CT_DOUBLE_REAL:
+        return _gemm_grouped_max_size_unlimited
+    if dtype == CT_SINGLE_COMPLEX:
+        return Int64(_cgemm_native_max_size_single)
+    if dtype == CT_DOUBLE_COMPLEX:
+        return _gemm_grouped_max_size_unlimited
+    return -1
+
+
+@export("mojo_gpu_gemm_grouped")
+def gemm_grouped(
+    ctx: Handle, dtype: c_int, trans_a: c_int, trans_b: c_int, num_out: Int64, out_info: Handle, num_contrib: Int64, contrib_info: Handle,
+    alpha: Handle, a: Handle, b: Handle, beta: Handle, c: Handle,
+) abi("C") -> c_int:
+    """
+    Grouped matrix multiplication C_p <- alpha sum_q op(A_q) op(B_q) + beta C_p, dispatched according to the numeric data type 'dtype';
+    see the section description above and 'gpu_linalg.h' for the layout of 'out_info' and 'contrib_info'.
+    """
+    var ta = trans_a != 0
+    var tb = trans_b != 0
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _gemm_grouped[DType.float32, False](ctx, ta, tb, num_out, out_info, num_contrib, contrib_info,
+                _read_scalar[DType.float32](alpha, 0, "alpha"), 0, a, b, _read_scalar[DType.float32](beta, 0, "beta"), 0, c)
+        if dtype == CT_DOUBLE_REAL:
+            return _gemm_grouped[DType.float64, False](ctx, ta, tb, num_out, out_info, num_contrib, contrib_info,
+                _read_scalar[DType.float64](alpha, 0, "alpha"), 0, a, b, _read_scalar[DType.float64](beta, 0, "beta"), 0, c)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _gemm_grouped[DType.float32, True](ctx, ta, tb, num_out, out_info, num_contrib, contrib_info,
+                _read_scalar[DType.float32](alpha, 0, "alpha"), _read_scalar[DType.float32](alpha, 1, "alpha"), a, b,
+                _read_scalar[DType.float32](beta, 0, "beta"), _read_scalar[DType.float32](beta, 1, "beta"), c)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _gemm_grouped[DType.float64, True](ctx, ta, tb, num_out, out_info, num_contrib, contrib_info,
+                _read_scalar[DType.float64](alpha, 0, "alpha"), _read_scalar[DType.float64](alpha, 1, "alpha"), a, b,
+                _read_scalar[DType.float64](beta, 0, "beta"), _read_scalar[DType.float64](beta, 1, "beta"), c)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU grouped matrix multiplication failed:", e)
+        return -1
+
+
 # ________________________________________________________________________________________________________________________
 #
 # matrix multiplication: C interface
 #
-# Exported matrix multiplication function, dispatching to the real or complex implementation above
-# according to the numeric data type.
+# Exported matrix multiplication function, dispatching to the real or complex implementations above
+# according to the numeric data type (and for single precision complex matrices, according to the matrix dimensions).
 #
 
 @export("mojo_gpu_gemm")
@@ -3202,11 +3976,15 @@ def gemm(ctx: Handle, dtype: c_int, trans_a: c_int, trans_b: c_int, m: Int64, n:
             return _gemm[DType.float64](ctx, ta, tb, m, n, k,
                 _read_scalar[DType.float64](alpha, 0, "alpha"), a, b, _read_scalar[DType.float64](beta, 0, "beta"), c)
         if dtype == CT_SINGLE_COMPLEX:
-            return _gemm_complex[DType.float32](ctx, ta, tb, m, n, k,
+            if _num_elements(m, n) * Int(k) > _cgemm_native_max_size_single:
+                return _gemm_complex[DType.float32](ctx, ta, tb, m, n, k,
+                    _read_scalar[DType.float32](alpha, 0, "alpha"), _read_scalar[DType.float32](alpha, 1, "alpha"), a, b,
+                    _read_scalar[DType.float32](beta, 0, "beta"), _read_scalar[DType.float32](beta, 1, "beta"), c)
+            return _gemm_complex_native[DType.float32](ctx, ta, tb, m, n, k,
                 _read_scalar[DType.float32](alpha, 0, "alpha"), _read_scalar[DType.float32](alpha, 1, "alpha"), a, b,
                 _read_scalar[DType.float32](beta, 0, "beta"), _read_scalar[DType.float32](beta, 1, "beta"), c)
         if dtype == CT_DOUBLE_COMPLEX:
-            return _gemm_complex[DType.float64](ctx, ta, tb, m, n, k,
+            return _gemm_complex_native[DType.float64](ctx, ta, tb, m, n, k,
                 _read_scalar[DType.float64](alpha, 0, "alpha"), _read_scalar[DType.float64](alpha, 1, "alpha"), a, b,
                 _read_scalar[DType.float64](beta, 0, "beta"), _read_scalar[DType.float64](beta, 1, "beta"), c)
         raise Error("unsupported numeric data type ", dtype)

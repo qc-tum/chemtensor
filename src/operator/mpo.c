@@ -60,7 +60,7 @@ void mpo_assembly_cast_dtype(struct mpo_assembly* assembly, const enum numeric_t
 ///
 /// \brief Allocate memory for a matrix product operator. 'dim_bonds' and 'qbonds' must be arrays of length 'nsites + 1'.
 ///
-void allocate_mpo(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mpo* mpo)
+void allocate_mpo(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mpo* mpo)
 {
 	assert(nsites >= 1);
 	assert(d >= 1);
@@ -78,7 +78,65 @@ void allocate_mpo(const enum numeric_type dtype, const int nsites, const ct_long
 		const ct_long dim[4] = { dim_bonds[i], d, d, dim_bonds[i + 1] };
 		const enum tensor_axis_direction axis_dir[4] = { TENSOR_AXIS_OUT, TENSOR_AXIS_OUT, TENSOR_AXIS_IN, TENSOR_AXIS_IN };
 		const qnumber* qnums[4] = { qbonds[i], qsite, qsite, qbonds[i + 1] };
-		allocate_block_sparse_tensor(dtype, 4, dim, symm, axis_dir, qnums, &mpo->a[i]);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, dim, symm, axis_dir, qnums, &mpo->a[i]);
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Add the entries of the local operator 'op_data' ('d x d' matrix) to the array 'al_data', starting at 'offset'
+/// and advancing by 'stride' for each entry. Both arrays reside in host memory.
+///
+static void mpo_add_local_operator_entries(const enum numeric_type dtype, const ct_long d, const void* restrict op_data, const ct_long stride, ct_long offset, void* restrict al_data)
+{
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:
+		{
+			float* al = al_data;
+			const float* op = op_data;
+			for (ct_long j = 0; j < d*d; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		case CT_DOUBLE_REAL:
+		{
+			double* al = al_data;
+			const double* op = op_data;
+			for (ct_long j = 0; j < d*d; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		case CT_SINGLE_COMPLEX:
+		{
+			scomplex* al = al_data;
+			const scomplex* op = op_data;
+			for (ct_long j = 0; j < d*d; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		case CT_DOUBLE_COMPLEX:
+		{
+			dcomplex* al = al_data;
+			const dcomplex* op = op_data;
+			for (ct_long j = 0; j < d*d; j++, offset += stride)
+			{
+				al[offset] += op[j];
+			}
+			break;
+		}
+		default:
+		{
+			// unknown data type
+			assert(false);
+		}
 	}
 }
 
@@ -108,7 +166,12 @@ void mpo_from_assembly(const struct mpo_assembly* assembly, struct mpo* mpo)
 		// accumulate entries in a dense tensor first
 		const ct_long dim_a_loc[4] = { assembly->graph.num_verts[l], d, d, assembly->graph.num_verts[l + 1] };
 		struct dense_tensor a_loc;
-		allocate_zero_dense_tensor(assembly->dtype, 4, dim_a_loc, &a_loc);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(assembly->opmap[0].ctx) assembly->dtype, 4, dim_a_loc, &a_loc);
+		#ifdef CT_ENABLE_GPU
+		// accumulate entries in host memory and upload them once afterwards
+		void* al_host = ct_calloc(dense_tensor_num_elements(&a_loc), sizeof_numeric_type(a_loc.dtype));
+		void* op_host = ct_malloc(d * d * sizeof_numeric_type(a_loc.dtype));
+		#endif
 
 		for (int i = 0; i < assembly->graph.num_edges[l]; i++)
 		{
@@ -124,58 +187,26 @@ void mpo_from_assembly(const struct mpo_assembly* assembly, struct mpo* mpo)
 
 			// add entries of local operator 'op' to 'a_loc' (supporting multiple edges between same pair of nodes)
 			const ct_long index_start[4] = { edge->vids[0], 0, 0, edge->vids[1] };
-			ct_long offset = tensor_index_to_offset(a_loc.ndim, a_loc.dim, index_start);
-			switch (a_loc.dtype)
-			{
-				case CT_SINGLE_REAL:
-				{
-					float* al_data = a_loc.data;
-					const float* op_data = op.data;
-					for (ct_long j = 0; j < d*d; j++, offset += a_loc.dim[3])
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				case CT_DOUBLE_REAL:
-				{
-					double* al_data = a_loc.data;
-					const double* op_data = op.data;
-					for (ct_long j = 0; j < d*d; j++, offset += a_loc.dim[3])
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				case CT_SINGLE_COMPLEX:
-				{
-					scomplex* al_data = a_loc.data;
-					const scomplex* op_data = op.data;
-					for (ct_long j = 0; j < d*d; j++, offset += a_loc.dim[3])
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				case CT_DOUBLE_COMPLEX:
-				{
-					dcomplex* al_data = a_loc.data;
-					const dcomplex* op_data = op.data;
-					for (ct_long j = 0; j < d*d; j++, offset += a_loc.dim[3])
-					{
-						al_data[offset] += op_data[j];
-					}
-					break;
-				}
-				default:
-				{
-					// unknown data type
-					assert(false);
-				}
+			const ct_long offset = tensor_index_to_offset(a_loc.ndim, a_loc.dim, index_start);
+			#ifndef CT_ENABLE_GPU
+			mpo_add_local_operator_entries(a_loc.dtype, d, op.data, a_loc.dim[3], offset, a_loc.data);
+			#else
+			if (dense_tensor_copy_to_host(&op, op_host) < 0) {
+				logerror("copying local operator to host memory in 'mpo_from_assembly' failed\n");
 			}
+			mpo_add_local_operator_entries(a_loc.dtype, d, op_host, a_loc.dim[3], offset, al_host);
+			#endif
 
 			delete_dense_tensor(&op);
 		}
+
+		#ifdef CT_ENABLE_GPU
+		if (dense_tensor_copy_from_host(al_host, &a_loc) < 0) {
+			logerror("copying MPO tensor entries to GPU memory in 'mpo_from_assembly' failed\n");
+		}
+		ct_free(op_host);
+		ct_free(al_host);
+		#endif
 
 		// note: entries not adhering to the quantum number sparsity pattern are ignored
 		qnumber* qbonds[2];
@@ -230,7 +261,7 @@ void delete_mpo(struct mpo* mpo)
 ///
 /// \brief Construct a matrix product operator with random normal tensor entries, given left and right (dummy) virtual bond quantum numbers and a maximum virtual bond dimension.
 ///
-void construct_random_mpo(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qbond_left, const qnumber qbond_right, const ct_long max_vdim, struct rng_state* rng_state, struct mpo* mpo)
+void construct_random_mpo(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qbond_left, const qnumber qbond_right, const ct_long max_vdim, struct rng_state* rng_state, struct mpo* mpo)
 {
 	assert(nsites >= 1);
 	assert(d >= 1);
@@ -300,7 +331,7 @@ void construct_random_mpo(const enum numeric_type dtype, const int nsites, const
 
 	ct_free(qsite_paired);
 
-	allocate_mpo(dtype, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, mpo);
+	allocate_mpo(CT_GPU_CTX_ARG(ctx) dtype, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, mpo);
 
 	for (int l = 0; l < nsites + 1; l++) {
 		ct_free(qbonds[l]);
@@ -338,6 +369,14 @@ bool mpo_is_consistent(const struct mpo* mpo)
 	for (int i = 0; i < mpo->nsites; i++)
 	{
 		if (mpo->symm != mpo->a[i].symm) {
+			return false;
+		}
+	}
+
+	// individual tensors must be internally consistent
+	for (int i = 0; i < mpo->nsites; i++)
+	{
+		if (!block_sparse_tensor_is_consistent(&mpo->a[i])) {
 			return false;
 		}
 	}

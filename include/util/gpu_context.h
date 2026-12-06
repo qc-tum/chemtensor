@@ -7,11 +7,11 @@
 
 #include "gpu_linalg.h"
 
-/// \brief Leading function parameter for the GPU device context (including the trailing comma).
-#define CT_GPU_CTX_PARAM mojo_gpu_context* ctx,
+/// \brief Leading function parameter 'c' for the GPU device context (including the trailing comma).
+#define CT_GPU_CTX_PARAM(c) mojo_gpu_context* c,
 
-/// \brief GPU device context as only function parameter.
-#define CT_GPU_CTX_PARAM_ONLY mojo_gpu_context* ctx
+/// \brief GPU device context 'c' as only function parameter.
+#define CT_GPU_CTX_PARAM_ONLY(c) mojo_gpu_context* c
 
 /// \brief Leading function argument 'c' for the GPU device context (including the trailing comma).
 #define CT_GPU_CTX_ARG(c) (c),
@@ -21,8 +21,8 @@
 
 #else
 
-#define CT_GPU_CTX_PARAM
-#define CT_GPU_CTX_PARAM_ONLY void
+#define CT_GPU_CTX_PARAM(c)
+#define CT_GPU_CTX_PARAM_ONLY(c) void
 #define CT_GPU_CTX_ARG(c)
 #define CT_GPU_CTX_ARG_ONLY(c)
 

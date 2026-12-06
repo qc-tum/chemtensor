@@ -49,16 +49,21 @@ static void apply_local_hamiltonian_vector(const ct_long n, const void* restrict
 
 	struct local_hamiltonian_data* hdata = (struct local_hamiltonian_data*)data;
 
-	// interpret input vector as MPS tensor entries
 	assert(hdata->a->nelem == n);
+	#ifndef CT_ENABLE_GPU
+	// interpret input vector as MPS tensor entries
 	block_sparse_tensor_redirect_data_pointer(hdata->a, (void*)v);
+	#else
+	// upload input vector to the GPU memory of the tensor
+	block_sparse_tensor_copy_from_host(v, hdata->a);
+	#endif
 
 	struct block_sparse_tensor ha;
 	apply_local_hamiltonian(hdata->a, hdata->w, hdata->l, hdata->r, &ha);
 
 	assert(ha.dtype == hdata->a->dtype);
 	assert(ha.nelem == n);
-	memcpy(ret, ha.data, ha.nelem * sizeof_numeric_type(ha.dtype));
+	block_sparse_tensor_copy_to_host(&ha, ret);
 
 	delete_block_sparse_tensor(&ha);
 }
@@ -101,16 +106,21 @@ static void apply_local_bond_contraction_vector(const ct_long n, const void* res
 
 	struct local_bond_data* bdata = (struct local_bond_data*)data;
 
-	// interpret input vector as bond matrix entries
 	assert(bdata->c->nelem == n);
+	#ifndef CT_ENABLE_GPU
+	// interpret input vector as bond matrix entries
 	block_sparse_tensor_redirect_data_pointer(bdata->c, (void*)v);
+	#else
+	// upload input vector to the GPU memory of the tensor
+	block_sparse_tensor_copy_from_host(v, bdata->c);
+	#endif
 
 	struct block_sparse_tensor bc;
 	apply_local_bond_contraction(bdata->c, bdata->l, bdata->r, &bc);
 
 	assert(bc.dtype == bdata->c->dtype);
 	assert(bc.nelem == n);
-	memcpy(ret, bc.data, bc.nelem * sizeof_numeric_type(bc.dtype));
+	block_sparse_tensor_copy_to_host(&bc, ret);
 
 	delete_block_sparse_tensor(&bc);
 }
@@ -154,33 +164,49 @@ static int local_hamiltonian_step(const struct block_sparse_tensor* restrict w, 
 	assert(w->dtype == r->dtype);
 	assert(w->dtype == a->dtype);
 
-	struct block_sparse_tensor a_iter = *a;  // copy internal data pointers
+	#ifndef CT_ENABLE_GPU
+	struct block_sparse_tensor a_iter = *a;  // copy internal data pointers (data pointer will be redirected to the Lanczos vectors)
+	// Lanczos iteration operates directly on the tensor entries
+	const void* vstart = a->data;
+	#else
+	// the Lanczos iteration runs on the host; the linear map is applied on the GPU,
+	// using 'a_iter' as GPU buffer for the Lanczos vectors
+	struct block_sparse_tensor a_iter;
+	allocate_block_sparse_tensor_like(a, &a_iter);
+	void* vstart = ct_malloc(a->nelem * sizeof_numeric_type(a->dtype));
+	block_sparse_tensor_copy_to_host(a, vstart);
+	#endif
 	struct local_hamiltonian_data hdata = { .w = w, .l = l, .r = r, .a = &a_iter };
 
 	struct block_sparse_tensor a_next;
 	allocate_block_sparse_tensor_like(a, &a_next);
+	#ifndef CT_ENABLE_GPU
+	void* v_next = a_next.data;
+	#else
+	void* v_next = ct_malloc(a->nelem * sizeof_numeric_type(a->dtype));
+	#endif
 
 	int ret;
 	switch (a->dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
-			ret = expm_krylov_symmetric_s(a->nelem, apply_local_hamiltonian_wrapper_s, &hdata, a->data, *((const float*)dt), numiter, a_next.data);
+			ret = expm_krylov_symmetric_s(a->nelem, apply_local_hamiltonian_wrapper_s, &hdata, vstart, *((const float*)dt), numiter, v_next);
 			break;
 		}
 		case CT_DOUBLE_REAL:
 		{
-			ret = expm_krylov_symmetric_d(a->nelem, apply_local_hamiltonian_wrapper_d, &hdata, a->data, *((const double*)dt), numiter, a_next.data);
+			ret = expm_krylov_symmetric_d(a->nelem, apply_local_hamiltonian_wrapper_d, &hdata, vstart, *((const double*)dt), numiter, v_next);
 			break;
 		}
 		case CT_SINGLE_COMPLEX:
 		{
-			ret = expm_krylov_symmetric_c(a->nelem, apply_local_hamiltonian_wrapper_c, &hdata, a->data, *((const scomplex*)dt), numiter, a_next.data);
+			ret = expm_krylov_symmetric_c(a->nelem, apply_local_hamiltonian_wrapper_c, &hdata, vstart, *((const scomplex*)dt), numiter, v_next);
 			break;
 		}
 		case CT_DOUBLE_COMPLEX:
 		{
-			ret = expm_krylov_symmetric_z(a->nelem, apply_local_hamiltonian_wrapper_z, &hdata, a->data, *((const dcomplex*)dt), numiter, a_next.data);
+			ret = expm_krylov_symmetric_z(a->nelem, apply_local_hamiltonian_wrapper_z, &hdata, vstart, *((const dcomplex*)dt), numiter, v_next);
 			break;
 		}
 		default:
@@ -190,6 +216,15 @@ static int local_hamiltonian_step(const struct block_sparse_tensor* restrict w, 
 			ret = -1;
 		}
 	}
+
+	#ifdef CT_ENABLE_GPU
+	if (ret >= 0) {
+		block_sparse_tensor_copy_from_host(v_next, &a_next);
+	}
+	ct_free(v_next);
+	ct_free(vstart);
+	delete_block_sparse_tensor(&a_iter);
+	#endif
 
 	// replace 'a' by time-evolved tensor
 	delete_block_sparse_tensor(a);
@@ -212,33 +247,49 @@ static int local_bond_step(const struct block_sparse_tensor* restrict l, const s
 	assert(l->dtype == r->dtype);
 	assert(l->dtype == c->dtype);
 
-	struct block_sparse_tensor c_iter = *c;  // copy internal data pointers
+	#ifndef CT_ENABLE_GPU
+	struct block_sparse_tensor c_iter = *c;  // copy internal data pointers (data pointer will be redirected to the Lanczos vectors)
+	// Lanczos iteration operates directly on the tensor entries
+	const void* vstart = c->data;
+	#else
+	// the Lanczos iteration runs on the host; the linear map is applied on the GPU,
+	// using 'c_iter' as GPU buffer for the Lanczos vectors
+	struct block_sparse_tensor c_iter;
+	allocate_block_sparse_tensor_like(c, &c_iter);
+	void* vstart = ct_malloc(c->nelem * sizeof_numeric_type(c->dtype));
+	block_sparse_tensor_copy_to_host(c, vstart);
+	#endif
 	struct local_bond_data bdata = { .l = l, .r = r, .c = &c_iter };
 
 	struct block_sparse_tensor c_next;
 	allocate_block_sparse_tensor_like(c, &c_next);
+	#ifndef CT_ENABLE_GPU
+	void* v_next = c_next.data;
+	#else
+	void* v_next = ct_malloc(c->nelem * sizeof_numeric_type(c->dtype));
+	#endif
 
 	int ret;
 	switch (c->dtype)
 	{
 		case CT_SINGLE_REAL:
 		{
-			ret = expm_krylov_symmetric_s(c->nelem, apply_local_bond_contraction_wrapper_s, &bdata, c->data, *((const float*)dt), numiter, c_next.data);
+			ret = expm_krylov_symmetric_s(c->nelem, apply_local_bond_contraction_wrapper_s, &bdata, vstart, *((const float*)dt), numiter, v_next);
 			break;
 		}
 		case CT_DOUBLE_REAL:
 		{
-			ret = expm_krylov_symmetric_d(c->nelem, apply_local_bond_contraction_wrapper_d, &bdata, c->data, *((const double*)dt), numiter, c_next.data);
+			ret = expm_krylov_symmetric_d(c->nelem, apply_local_bond_contraction_wrapper_d, &bdata, vstart, *((const double*)dt), numiter, v_next);
 			break;
 		}
 		case CT_SINGLE_COMPLEX:
 		{
-			ret = expm_krylov_symmetric_c(c->nelem, apply_local_bond_contraction_wrapper_c, &bdata, c->data, *((const scomplex*)dt), numiter, c_next.data);
+			ret = expm_krylov_symmetric_c(c->nelem, apply_local_bond_contraction_wrapper_c, &bdata, vstart, *((const scomplex*)dt), numiter, v_next);
 			break;
 		}
 		case CT_DOUBLE_COMPLEX:
 		{
-			ret = expm_krylov_symmetric_z(c->nelem, apply_local_bond_contraction_wrapper_z, &bdata, c->data, *((const dcomplex*)dt), numiter, c_next.data);
+			ret = expm_krylov_symmetric_z(c->nelem, apply_local_bond_contraction_wrapper_z, &bdata, vstart, *((const dcomplex*)dt), numiter, v_next);
 			break;
 		}
 		default:
@@ -248,6 +299,15 @@ static int local_bond_step(const struct block_sparse_tensor* restrict l, const s
 			ret = -1;
 		}
 	}
+
+	#ifdef CT_ENABLE_GPU
+	if (ret >= 0) {
+		block_sparse_tensor_copy_from_host(v_next, &c_next);
+	}
+	ct_free(v_next);
+	ct_free(vstart);
+	delete_block_sparse_tensor(&c_iter);
+	#endif
 
 	// replace 'c' by time-evolved bond matrix
 	delete_block_sparse_tensor(c);

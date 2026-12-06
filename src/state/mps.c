@@ -36,7 +36,7 @@ void allocate_empty_mps(const int nsites, const ct_long d, const enum abelian_sy
 ///
 /// \brief Allocate memory for a matrix product state. 'dim_bonds' and 'qbonds' must be arrays of length 'nsites + 1'.
 ///
-void allocate_mps(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mps* mps)
+void allocate_mps(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const ct_long* dim_bonds, const qnumber** qbonds, struct mps* mps)
 {
 	allocate_empty_mps(nsites, d, symm, qsite, mps);
 
@@ -45,7 +45,7 @@ void allocate_mps(const enum numeric_type dtype, const int nsites, const ct_long
 		const ct_long dim[3] = { dim_bonds[i], d, dim_bonds[i + 1] };
 		const enum tensor_axis_direction axis_dir[3] = { TENSOR_AXIS_OUT, TENSOR_AXIS_OUT, TENSOR_AXIS_IN };
 		const qnumber* qnums[3] = { qbonds[i], qsite, qbonds[i + 1] };
-		allocate_block_sparse_tensor(dtype, 3, dim, symm, axis_dir, qnums, &mps->a[i]);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(ctx) dtype, 3, dim, symm, axis_dir, qnums, &mps->a[i]);
 	}
 }
 
@@ -94,7 +94,7 @@ void copy_mps(const struct mps* restrict src, struct mps* restrict dst)
 ///
 /// \brief Construct a matrix product state with random normal tensor entries, given an overall quantum number sector and maximum virtual bond dimension.
 ///
-void construct_random_mps(const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qnum_sector, const ct_long max_vdim, struct rng_state* rng_state, struct mps* mps)
+void construct_random_mps(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int nsites, const ct_long d, const enum abelian_symmetry symm, const qnumber* qsite, const qnumber qnum_sector, const ct_long max_vdim, struct rng_state* rng_state, struct mps* mps)
 {
 	assert(nsites >= 1);
 	assert(d >= 1);
@@ -157,7 +157,7 @@ void construct_random_mps(const enum numeric_type dtype, const int nsites, const
 		ct_free(qnums_full);
 	}
 
-	allocate_mps(dtype, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, mps);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) dtype, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, mps);
 
 	for (int l = 0; l < nsites + 1; l++) {
 		ct_free(qbonds[l]);
@@ -195,6 +195,14 @@ bool mps_is_consistent(const struct mps* mps)
 	for (int i = 0; i < mps->nsites; i++)
 	{
 		if (mps->symm != mps->a[i].symm) {
+			return false;
+		}
+	}
+
+	// individual tensors must be internally consistent
+	for (int i = 0; i < mps->nsites; i++)
+	{
+		if (!block_sparse_tensor_is_consistent(&mps->a[i])) {
 			return false;
 		}
 	}
@@ -364,10 +372,10 @@ void mps_vdot(const struct mps* chi, const struct mps* psi, void* ret)
 			psi->a[psi->nsites - 1].axis_qnums_logical[2],
 			chi->a[chi->nsites - 1].axis_qnums_logical[2], };
 		struct block_sparse_tensor t;
-		allocate_block_sparse_tensor(dtype, 4, dim, psi->symm, axis_dir, qnums, &t);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(psi->a[0].ctx) dtype, 4, dim, psi->symm, axis_dir, qnums, &t);
 		assert(t.nelem == 1);
 		assert(t.nblocks == 1);
-		memcpy(t.data, numeric_one(dtype), sizeof_numeric_type(dtype));
+		block_sparse_tensor_copy_from_host(numeric_one(dtype), &t);
 		block_sparse_tensor_flatten_axes(&t, 2, TENSOR_AXIS_IN, &r);
 		delete_block_sparse_tensor(&t);
 	}
@@ -393,7 +401,7 @@ void mps_vdot(const struct mps* chi, const struct mps* psi, void* ret)
 	assert(r.dim_logical[0] == 1 && r.dim_logical[1] == 1);
 	assert(r.nelem == 1);
 	assert(r.nblocks == 1);
-	memcpy(ret, r.data, sizeof_numeric_type(dtype));
+	block_sparse_tensor_copy_to_host(&r, ret);
 	delete_block_sparse_tensor(&r);
 }
 
@@ -692,12 +700,12 @@ double mps_orthonormalize_qr(struct mps* mps, const enum mps_orthonormalization_
 		qnumber qsite_tail[1] = { 0 };
 		const qnumber* qnums_tail[3] = { mps->a[i].axis_qnums_logical[2], qsite_tail, mps->a[i].axis_qnums_logical[2] };
 		struct block_sparse_tensor a_tail;
-		allocate_block_sparse_tensor(mps->a[i].dtype, 3, dim_tail, mps->a[i].symm, axis_dir_tail, qnums_tail, &a_tail);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(mps->a[i].ctx) mps->a[i].dtype, 3, dim_tail, mps->a[i].symm, axis_dir_tail, qnums_tail, &a_tail);
 		assert(a_tail.dim_sorted[0] == 1 && a_tail.dim_sorted[1] == 1 && a_tail.dim_sorted[2] == 1);
 		// set single entry to 1
 		assert(a_tail.nelem == 1);
 		assert(a_tail.nblocks == 1);
-		memcpy(a_tail.data, numeric_one(a_tail.dtype), sizeof_numeric_type(a_tail.dtype));
+		block_sparse_tensor_copy_from_host(numeric_one(a_tail.dtype), &a_tail);
 
 		// orthonormalize last MPS tensor
 		mps_local_orthonormalize_qr(&mps->a[i], &a_tail);
@@ -712,22 +720,30 @@ double mps_orthonormalize_qr(struct mps* mps, const enum mps_orthonormalization_
 			{
 				case CT_SINGLE_REAL:
 				{
-					norm = *((float*)a_tail.data);
+					float entry;
+					block_sparse_tensor_copy_to_host(&a_tail, &entry);
+					norm = entry;
 					break;
 				}
 				case CT_DOUBLE_REAL:
 				{
-					norm = *((double*)a_tail.data);
+					double entry;
+					block_sparse_tensor_copy_to_host(&a_tail, &entry);
+					norm = entry;
 					break;
 				}
 				case CT_SINGLE_COMPLEX:
 				{
-					norm = crealf(*((scomplex*)a_tail.data));
+					scomplex entry;
+					block_sparse_tensor_copy_to_host(&a_tail, &entry);
+					norm = crealf(entry);
 					break;
 				}
 				case CT_DOUBLE_COMPLEX:
 				{
-					norm = creal(*((dcomplex*)a_tail.data));
+					dcomplex entry;
+					block_sparse_tensor_copy_to_host(&a_tail, &entry);
+					norm = creal(entry);
 					break;
 				}
 				default:
@@ -767,12 +783,12 @@ double mps_orthonormalize_qr(struct mps* mps, const enum mps_orthonormalization_
 		qnumber qsite_head[1] = { 0 };
 		const qnumber* qnums_head[3] = { mps->a[0].axis_qnums_logical[0], qsite_head, mps->a[0].axis_qnums_logical[0] };
 		struct block_sparse_tensor a_head;
-		allocate_block_sparse_tensor(mps->a[0].dtype, 3, dim_head, mps->a[0].symm, axis_dir_head, qnums_head, &a_head);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(mps->a[0].ctx) mps->a[0].dtype, 3, dim_head, mps->a[0].symm, axis_dir_head, qnums_head, &a_head);
 		assert(a_head.dim_sorted[0] == 1 && a_head.dim_sorted[1] == 1 && a_head.dim_sorted[2] == 1);
 		// set single entry to 1
 		assert(a_head.nelem == 1);
 		assert(a_head.nblocks == 1);
-		memcpy(a_head.data, numeric_one(a_head.dtype), sizeof_numeric_type(a_head.dtype));
+		block_sparse_tensor_copy_from_host(numeric_one(a_head.dtype), &a_head);
 
 		// orthonormalize first MPS tensor
 		mps_local_orthonormalize_rq(&mps->a[0], &a_head);
@@ -787,22 +803,30 @@ double mps_orthonormalize_qr(struct mps* mps, const enum mps_orthonormalization_
 			{
 				case CT_SINGLE_REAL:
 				{
-					norm = *((float*)a_head.data);
+					float entry;
+					block_sparse_tensor_copy_to_host(&a_head, &entry);
+					norm = entry;
 					break;
 				}
 				case CT_DOUBLE_REAL:
 				{
-					norm = *((double*)a_head.data);
+					double entry;
+					block_sparse_tensor_copy_to_host(&a_head, &entry);
+					norm = entry;
 					break;
 				}
 				case CT_SINGLE_COMPLEX:
 				{
-					norm = crealf(*((scomplex*)a_head.data));
+					scomplex entry;
+					block_sparse_tensor_copy_to_host(&a_head, &entry);
+					norm = crealf(entry);
 					break;
 				}
 				case CT_DOUBLE_COMPLEX:
 				{
-					norm = creal(*((dcomplex*)a_head.data));
+					dcomplex entry;
+					block_sparse_tensor_copy_to_host(&a_head, &entry);
+					norm = creal(entry);
 					break;
 				}
 				default:
@@ -962,12 +986,12 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 		qnumber qsite_tail[1] = { 0 };
 		const qnumber* qnums_tail[3] = { mps->a[i].axis_qnums_logical[2], qsite_tail, mps->a[i].axis_qnums_logical[2] };
 		struct block_sparse_tensor a_tail;
-		allocate_block_sparse_tensor(mps->a[i].dtype, 3, dim_tail, mps->a[i].symm, axis_dir_tail, qnums_tail, &a_tail);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(mps->a[i].ctx) mps->a[i].dtype, 3, dim_tail, mps->a[i].symm, axis_dir_tail, qnums_tail, &a_tail);
 		assert(a_tail.dim_sorted[0] == 1 && a_tail.dim_sorted[1] == 1 && a_tail.dim_sorted[2] == 1);
 		// set single entry to 1
 		assert(a_tail.nelem == 1);
 		assert(a_tail.nblocks == 1);
-		memcpy(a_tail.data, numeric_one(a_tail.dtype), sizeof_numeric_type(a_tail.dtype));
+		block_sparse_tensor_copy_from_host(numeric_one(a_tail.dtype), &a_tail);
 
 		// orthonormalize last MPS tensor
 		int ret = mps_local_orthonormalize_left_svd(tol, max_vdim, renormalize, &mps->a[i], &a_tail, &info[i]);
@@ -983,7 +1007,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 		{
 			case CT_SINGLE_REAL:
 			{
-				float d = *((float*)a_tail.data);
+				float d;
+				block_sparse_tensor_copy_to_host(&a_tail, &d);
 				// absorb potential phase factor into MPS tensor
 				if (d < 0) {
 					scale_block_sparse_tensor(numeric_neg_one(CT_SINGLE_REAL), &mps->a[i]);
@@ -993,7 +1018,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 			}
 			case CT_DOUBLE_REAL:
 			{
-				double d = *((double*)a_tail.data);
+				double d;
+				block_sparse_tensor_copy_to_host(&a_tail, &d);
 				// absorb potential phase factor into MPS tensor
 				if (d < 0) {
 					scale_block_sparse_tensor(numeric_neg_one(CT_DOUBLE_REAL), &mps->a[i]);
@@ -1003,7 +1029,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 			}
 			case CT_SINGLE_COMPLEX:
 			{
-				scomplex d = *((scomplex*)a_tail.data);
+				scomplex d;
+				block_sparse_tensor_copy_to_host(&a_tail, &d);
 				// absorb potential phase factor into MPS tensor
 				float abs_d = cabsf(d);
 				if (abs_d != 0) {
@@ -1015,7 +1042,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 			}
 			case CT_DOUBLE_COMPLEX:
 			{
-				dcomplex d = *((dcomplex*)a_tail.data);
+				dcomplex d;
+				block_sparse_tensor_copy_to_host(&a_tail, &d);
 				// absorb potential phase factor into MPS tensor
 				double abs_d = cabs(d);
 				if (abs_d != 0) {
@@ -1058,12 +1086,12 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 		qnumber qsite_head[1] = { 0 };
 		const qnumber* qnums_head[3] = { mps->a[0].axis_qnums_logical[0], qsite_head, mps->a[0].axis_qnums_logical[0] };
 		struct block_sparse_tensor a_head;
-		allocate_block_sparse_tensor(mps->a[0].dtype, 3, dim_head, mps->a[0].symm, axis_dir_head, qnums_head, &a_head);
+		allocate_block_sparse_tensor(CT_GPU_CTX_ARG(mps->a[0].ctx) mps->a[0].dtype, 3, dim_head, mps->a[0].symm, axis_dir_head, qnums_head, &a_head);
 		assert(a_head.dim_sorted[0] == 1 && a_head.dim_sorted[1] == 1 && a_head.dim_sorted[2] == 1);
 		// set single entry to 1
 		assert(a_head.nelem == 1);
 		assert(a_head.nblocks == 1);
-		memcpy(a_head.data, numeric_one(a_head.dtype), sizeof_numeric_type(a_head.dtype));
+		block_sparse_tensor_copy_from_host(numeric_one(a_head.dtype), &a_head);
 
 		// orthonormalize first MPS tensor
 		int ret = mps_local_orthonormalize_right_svd(tol, max_vdim, renormalize, &mps->a[0], &a_head, &info[0]);
@@ -1079,7 +1107,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 		{
 			case CT_SINGLE_REAL:
 			{
-				float d = *((float*)a_head.data);
+				float d;
+				block_sparse_tensor_copy_to_host(&a_head, &d);
 				// absorb potential phase factor into MPS tensor
 				if (d < 0) {
 					scale_block_sparse_tensor(numeric_neg_one(CT_SINGLE_REAL), &mps->a[0]);
@@ -1089,7 +1118,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 			}
 			case CT_DOUBLE_REAL:
 			{
-				double d = *((double*)a_head.data);
+				double d;
+				block_sparse_tensor_copy_to_host(&a_head, &d);
 				// absorb potential phase factor into MPS tensor
 				if (d < 0) {
 					scale_block_sparse_tensor(numeric_neg_one(CT_DOUBLE_REAL), &mps->a[0]);
@@ -1099,7 +1129,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 			}
 			case CT_SINGLE_COMPLEX:
 			{
-				scomplex d = *((scomplex*)a_head.data);
+				scomplex d;
+				block_sparse_tensor_copy_to_host(&a_head, &d);
 				// absorb potential phase factor into MPS tensor
 				float abs_d = cabsf(d);
 				if (abs_d != 0) {
@@ -1111,7 +1142,8 @@ int mps_compress(const double tol, const ct_long max_vdim, const enum mps_orthon
 			}
 			case CT_DOUBLE_COMPLEX:
 			{
-				dcomplex d = *((dcomplex*)a_head.data);
+				dcomplex d;
+				block_sparse_tensor_copy_to_host(&a_head, &d);
 				// absorb potential phase factor into MPS tensor
 				double abs_d = cabs(d);
 				if (abs_d != 0) {
@@ -1353,7 +1385,15 @@ int save_mps(const char* filename, const struct mps* mps)
 		for (int j = 0; j < dt.ndim; j++) {
 			dims[j] = dt.dim[j];
 		}
+		#ifndef CT_ENABLE_GPU
 		herr_t status = write_hdf5_dataset(file, varname, dt.ndim, dims, dtype_store, dtype_input, dt.data);
+		#else
+		// download tensor entries to host memory
+		void* host_data = ct_malloc(dense_tensor_num_elements(&dt) * sizeof_numeric_type(dt.dtype));
+		dense_tensor_copy_to_host(&dt, host_data);
+		herr_t status = write_hdf5_dataset(file, varname, dt.ndim, dims, dtype_store, dtype_input, host_data);
+		ct_free(host_data);
+		#endif
 		ct_free(dims);
 		delete_dense_tensor(&dt);
 		if (status < 0)
@@ -1386,7 +1426,7 @@ int save_mps(const char* filename, const struct mps* mps)
 /// \note Uses an HDF5 compound type for single and double complex numbers.
 /// \returns 0 on success, a negative integer otherwise
 ///
-int load_mps(const char* filename, struct mps* mps)
+int load_mps(CT_GPU_CTX_PARAM(ctx) const char* filename, struct mps* mps)
 {
 	hid_t file = H5Fopen(filename, H5F_ACC_RDONLY, H5P_DEFAULT);
 	if (file < 0)
@@ -1501,7 +1541,7 @@ int load_mps(const char* filename, struct mps* mps)
 		H5Dclose(dset);
 	}
 
-	allocate_mps(dtype, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, mps);
+	allocate_mps(CT_GPU_CTX_ARG(ctx) dtype, nsites, d, symm, qsite, dim_bonds, (const qnumber**)qbonds, mps);
 
 	for (int i = 0; i < nsites + 1; i++) {
 		ct_free(qbonds[i]);
@@ -1517,10 +1557,21 @@ int load_mps(const char* filename, struct mps* mps)
 	for (int i = 0; i < nsites; i++)
 	{
 		struct dense_tensor dt;
-		allocate_zero_dense_tensor(mps->a[i].dtype, mps->a[i].ndim, mps->a[i].dim_logical, &dt);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(ctx) mps->a[i].dtype, mps->a[i].ndim, mps->a[i].dim_logical, &dt);
 		char varname[128];
 		sprintf(varname, "tensor_%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dtype, dt.data) < 0)
+		#ifndef CT_ENABLE_GPU
+		herr_t status = read_hdf5_dataset(file, varname, hdf5_dtype, dt.data);
+		#else
+		// read tensor entries into host memory and upload them
+		void* host_data = ct_malloc(dense_tensor_num_elements(&dt) * sizeof_numeric_type(dt.dtype));
+		herr_t status = read_hdf5_dataset(file, varname, hdf5_dtype, host_data);
+		if (status >= 0) {
+			dense_tensor_copy_from_host(host_data, &dt);
+		}
+		ct_free(host_data);
+		#endif
+		if (status < 0)
 		{
 			logerror("could read entries of %i-th tensor from HDF5 file '%s'\n", i, filename);
 			H5Fclose(file);

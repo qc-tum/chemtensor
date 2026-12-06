@@ -75,11 +75,20 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 		assert(r.nelem == 1);
 		assert(r.nblocks == 1);
 		assert(r.dtype == assembly->dtype);
-		memcpy(avr, r.data, sizeof_numeric_type(r.dtype));
+		block_sparse_tensor_copy_to_host(&r, avr);
 
 		delete_block_sparse_tensor(&r);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// download the local operators to host memory once (they are small, and their entries are accessed individually)
+	void** opmap_host = ct_malloc(assembly->num_local_ops * sizeof(void*));
+	for (int i = 0; i < assembly->num_local_ops; i++)
+	{
+		opmap_host[i] = ct_malloc(dense_tensor_num_elements(&assembly->opmap[i]) * sizeof_numeric_type(assembly->opmap[i].dtype));
+		dense_tensor_copy_to_host(&assembly->opmap[i], opmap_host[i]);
+	}
+	#endif
 
 	for (int l = 0; l < nsites; l++)
 	{
@@ -118,6 +127,12 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 				assert(op->ndim == 2);
 				assert(op->dim[0] == psi->d);
 				assert(op->dim[1] == psi->d);
+				// entries of the local operator in host memory
+				#ifndef CT_ENABLE_GPU
+				const void* op_data = op->data;
+				#else
+				const void* op_data = opmap_host[edge->opics[j].oid];
+				#endif
 
 				// explicitly contract physical axes
 				switch (assembly->dtype)
@@ -125,7 +140,7 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 					case CT_SINGLE_REAL:
 					{
 						float* dc = dcoeff;
-						const float* opdata = op->data;
+						const float* opdata = op_data;
 						for (ct_long x = 0; x < op->dim[0]; x++)
 						{
 							for (ct_long y = 0; y < op->dim[1]; y++)
@@ -146,7 +161,7 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 					case CT_DOUBLE_REAL:
 					{
 						double* dc = dcoeff;
-						const double* opdata = op->data;
+						const double* opdata = op_data;
 						for (ct_long x = 0; x < op->dim[0]; x++)
 						{
 							for (ct_long y = 0; y < op->dim[1]; y++)
@@ -167,7 +182,7 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 					case CT_SINGLE_COMPLEX:
 					{
 						scomplex* dc = dcoeff;
-						const scomplex* opdata = op->data;
+						const scomplex* opdata = op_data;
 						for (ct_long x = 0; x < op->dim[0]; x++)
 						{
 							for (ct_long y = 0; y < op->dim[1]; y++)
@@ -188,7 +203,7 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 					case CT_DOUBLE_COMPLEX:
 					{
 						dcomplex* dc = dcoeff;
-						const dcomplex* opdata = op->data;
+						const dcomplex* opdata = op_data;
 						for (ct_long x = 0; x < op->dim[0]; x++)
 						{
 							for (ct_long y = 0; y < op->dim[1]; y++)
@@ -225,6 +240,13 @@ void operator_average_coefficient_gradient(const struct mpo_assembly* assembly, 
 		delete_block_sparse_tensor(&lblock);
 		lblock = lblock_next;  // copy internal data pointers
 	}
+
+	#ifdef CT_ENABLE_GPU
+	for (int i = 0; i < assembly->num_local_ops; i++) {
+		ct_free(opmap_host[i]);
+	}
+	ct_free(opmap_host);
+	#endif
 
 	ct_free(rblocks);
 	delete_block_sparse_tensor(&lblock);

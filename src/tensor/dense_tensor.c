@@ -14,6 +14,7 @@
 // LAPACK is also used for GPU tensors (factorizations computed on the host)
 #include "lapack_ct.h"
 #include "aligned_memory.h"
+#include "axis_permutation.h"
 #include "logging.h"
 
 
@@ -21,7 +22,7 @@
 ///
 /// \brief Allocate memory for a dense tensor, without initializing the data entries.
 ///
-void allocate_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
+void allocate_dense_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
 {
 	t->dtype = dtype;
 	#ifdef CT_ENABLE_GPU
@@ -58,7 +59,7 @@ void allocate_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const
 ///
 /// \brief Allocate memory for a dense tensor, and initialize the data entries with zeros.
 ///
-void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
+void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
 {
 	t->dtype = dtype;
 	#ifdef CT_ENABLE_GPU
@@ -95,7 +96,7 @@ void allocate_zero_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, 
 ///
 /// \brief Allocate memory for a dense tensor, except the actual data entries.
 ///
-void allocate_empty_dense_tensor(CT_GPU_CTX_PARAM const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
+void allocate_empty_dense_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim, const ct_long* dim, struct dense_tensor* t)
 {
 	t->dtype = dtype;
 	#ifdef CT_ENABLE_GPU
@@ -173,6 +174,56 @@ void copy_dense_tensor(const struct dense_tensor* restrict src, struct dense_ten
 	#else
 	mojo_gpu_tensor_memcpy(dst->ctx, dst->data, src->data, nelem * sizeof_numeric_type(src->dtype));
 	#endif
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Copy the entries of the dense tensor 't' to the array 'data' in host memory (of length 'dense_tensor_num_elements(t)'),
+/// downloading them from GPU memory if GPU support is enabled.
+///
+/// \returns 0 on success, -1 on failure (only possible for GPU tensors)
+///
+int dense_tensor_copy_to_host(const struct dense_tensor* t, void* data)
+{
+	const size_t nbytes = dense_tensor_num_elements(t) * sizeof_numeric_type(t->dtype);
+
+	#ifndef CT_ENABLE_GPU
+	memcpy(data, t->data, nbytes);
+	#else
+	const int ret = mojo_gpu_tensor_download(t->ctx, t->data, nbytes, data);
+	if (ret < 0) {
+		logerror("downloading dense tensor from GPU failed, return value: %i\n", ret);
+		return -1;
+	}
+	#endif
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Copy the entries of the dense tensor 't' from the array 'data' in host memory (of length 'dense_tensor_num_elements(t)'),
+/// uploading them to GPU memory if GPU support is enabled.
+///
+/// \returns 0 on success, -1 on failure (only possible for GPU tensors)
+///
+int dense_tensor_copy_from_host(const void* data, struct dense_tensor* t)
+{
+	const size_t nbytes = dense_tensor_num_elements(t) * sizeof_numeric_type(t->dtype);
+
+	#ifndef CT_ENABLE_GPU
+	memcpy(t->data, data, nbytes);
+	#else
+	const int ret = mojo_gpu_tensor_upload(t->ctx, t->data, nbytes, data);
+	if (ret < 0) {
+		logerror("uploading dense tensor to GPU failed, return value: %i\n", ret);
+		return -1;
+	}
+	#endif
+
+	return 0;
 }
 
 
@@ -868,125 +919,6 @@ void dense_tensor_fill_random_normal(const void* alpha, const void* shift, struc
 	}
 	ct_free(host_data);
 	#endif
-}
-
-
-//________________________________________________________________________________________________________________________
-///
-/// \brief Temporary data structure storing tensor dimensions and a permutation of them.
-///
-struct dimension_permutation
-{
-	ct_long* dim;  //!< dimensions
-	int* perm;     //!< permutation
-	int ndim;      //!< number of dimensions (degree)
-};
-
-
-//________________________________________________________________________________________________________________________
-///
-/// \brief "Squeeze" dimensions by removing dimensions equal to one.
-///
-static void squeeze_dimensions(const struct dimension_permutation* restrict dp, struct dimension_permutation* restrict dp_eff)
-{
-	assert(dp->ndim >= 1);
-
-	// map from original to effective axis
-	int* axis_map = ct_malloc(dp->ndim * sizeof(int));
-	dp_eff->ndim = 0;
-	for (int i = 0; i < dp->ndim; i++)
-	{
-		assert(dp->dim[i] >= 1);
-		if (dp->dim[i] == 1) {
-			axis_map[i] = -1;
-		}
-		else {
-			axis_map[i] = dp_eff->ndim;
-			dp_eff->ndim++;
-		}
-	}
-	if (dp_eff->ndim == 0) {
-		// special case: all dimensions are 1
-		ct_free(axis_map);
-		return;
-	}
-
-	// effective dimensions
-	dp_eff->dim = ct_malloc(dp_eff->ndim * sizeof(ct_long));
-	for (int i = 0; i < dp->ndim; i++) {
-		if (dp->dim[i] != 1) {
-			dp_eff->dim[axis_map[i]] = dp->dim[i];
-		}
-	}
-
-	// effective permutation
-	dp_eff->perm = ct_malloc(dp_eff->ndim * sizeof(int));
-	int c = 0;
-	for (int i = 0; i < dp->ndim; i++) {
-		if (dp->dim[dp->perm[i]] != 1) {
-			dp_eff->perm[c] = axis_map[dp->perm[i]];
-			c++;
-		}
-	}
-	assert(c == dp_eff->ndim);
-
-	ct_free(axis_map);
-}
-
-
-//________________________________________________________________________________________________________________________
-///
-/// \brief Fuse axes which remain neighbors after a permutation.
-///
-static void fuse_permutation_axes(const struct dimension_permutation* restrict dp, struct dimension_permutation* restrict dp_eff)
-{
-	assert(dp->ndim >= 1);
-
-	// whether to fuse with previous axis
-	int* fuse_map = ct_calloc(dp->ndim, sizeof(int));
-	for (int i = 1; i < dp->ndim; i++) {
-		if (dp->perm[i] == dp->perm[i - 1] + 1) {
-			fuse_map[dp->perm[i]] = true;
-		}
-	}
-
-	// map from original to effective axis
-	int* axis_map = ct_malloc(dp->ndim * sizeof(int));
-	dp_eff->ndim = 0;
-	for (int i = 0; i < dp->ndim; i++) {
-		if (fuse_map[i]) {
-			axis_map[i] = axis_map[i - 1];
-		}
-		else {
-			axis_map[i] = dp_eff->ndim;
-			dp_eff->ndim++;
-		}
-	}
-	assert(dp_eff->ndim >= 1);
-
-	// effective dimensions
-	dp_eff->dim = ct_malloc(dp_eff->ndim * sizeof(ct_long));
-	for (int i = 0; i < dp_eff->ndim; i++) {
-		dp_eff->dim[i] = 1;
-	}
-	for (int i = 0; i < dp->ndim; i++) {
-		assert(dp->dim[i] >= 1);
-		dp_eff->dim[axis_map[i]] *= dp->dim[i];
-	}
-
-	// effective permutation
-	dp_eff->perm = ct_malloc(dp_eff->ndim * sizeof(int));
-	int c = 0;
-	for (int i = 0; i < dp->ndim; i++) {
-		if (!fuse_map[dp->perm[i]]) {
-			dp_eff->perm[c] = axis_map[dp->perm[i]];
-			c++;
-		}
-	}
-	assert(c == dp_eff->ndim);
-
-	ct_free(fuse_map);
-	ct_free(axis_map);
 }
 
 
