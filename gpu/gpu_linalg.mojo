@@ -1,9 +1,10 @@
 # Shared library written in Mojo and callable from C (see gpu_linalg.h): manages tensors in GPU memory and performs
 # dense linear algebra and tensor operations on them, namely
-#   - vector operations (BLAS-like ?axpy and ?scal, complex conjugation) and elementwise type casting,
+#   - vector operations (BLAS-like ?axpy and ?scal, complex conjugation, activation functions) and elementwise type casting,
 #   - reductions (Euclidean norm, counting of non-zero entries or of entries deviating by more than a tolerance, trace),
 #   - index manipulations of tensors (generalized transposition, slicing, extraction and insertion of sub-blocks,
 #     zero padding, broadcasting, pointwise multiplication, Kronecker product, cyclic partial trace),
+#   - neighbor summation over the edges of a graph, with channels and angular (spherical harmonics) indices,
 #   - matrix multiplications (BLAS-like ?gemm, using 'linalg.matmul' from the Mojo kernel library).
 #
 # The GPU device context is allocated on the heap and handed to C as an opaque
@@ -21,8 +22,8 @@
 # which dispatch according to the numeric data type where applicable.
 
 from std.ffi import c_int
-from std.math import hypot, isnan, sqrt
-from std.memory import unsafe_stack_allocation
+from std.math import exp, floor, hypot, isnan, sqrt
+from std.memory import bitcast, unsafe_stack_allocation
 from std.memory.alloc import unsafe_alloc
 from std.sys import size_of, bit_width_of
 from max.gpu import global_idx, block_idx, thread_idx
@@ -546,6 +547,199 @@ def conj(ctx: Handle, dtype: c_int, n: Int64, x: Handle) abi("C") -> c_int:
         raise Error("unsupported numeric data type ", dtype)
     except e:
         print("GPU conj failed:", e)
+        return -1
+
+
+# ________________________________________________________________________________________________________________________
+#
+# activation functions
+#
+# Elementwise scaled activation functions x <- alpha f(x): the ReLU function f(x) = max(0, x) (for complex vectors applied
+# separately to the real and imaginary parts), and the SiLU function f(x) = x / (1 + exp(-x)) for real vectors.
+# The kernels use one thread per entry.
+#
+
+def _relu_kernel[dtype: DType](
+    x: MutPointer[Scalar[dtype], MutAnyOrigin],
+    alpha: Scalar[dtype],
+    n: Int64,
+):
+    """
+    Compute x <- alpha f(x) elementwise for a real vector of length n, with f the ReLU function max(0, x).
+    """
+    var i = global_idx.x
+    # kernel arguments must have fixed-width types
+    if i >= Int(n):
+        return
+    x[unsafe_offset=i] = alpha * max(x[unsafe_offset=i], 0)
+
+
+def _complex_relu_kernel[dtype: DType](
+    x: MutPointer[Scalar[dtype], MutAnyOrigin],
+    alpha_re: Scalar[dtype],
+    alpha_im: Scalar[dtype],
+    n: Int64,
+):
+    """
+    Compute x <- alpha f(x) elementwise for an interleaved complex vector of length n and complex 'alpha',
+    with f the ReLU function applied separately to the real and imaginary parts.
+    """
+    var i = global_idx.x
+    if i >= Int(n):
+        return
+    var f_re = max(x[unsafe_offset=2 * i], 0)
+    var f_im = max(x[unsafe_offset=2 * i + 1], 0)
+    x[unsafe_offset=2 * i]     = alpha_re * f_re - alpha_im * f_im
+    x[unsafe_offset=2 * i + 1] = alpha_re * f_im + alpha_im * f_re
+
+
+def _relu_impl[dtype: DType, is_complex: Bool](
+    ctx: Handle, n: Int64, alpha_re: Scalar[dtype], alpha_im: Scalar[dtype], x_vec: Handle,
+) raises -> c_int:
+    """
+    Implementation of the scaled ReLU function x <- alpha max(0, x) for real and complex vectors of length n.
+    """
+    ref context = _context(ctx)
+    if n <= 0:
+        return 0
+    comptime factor = 2 if is_complex else 1
+    var x_buf = _borrow_buffer[dtype](context, x_vec, factor * Int(n))
+    comptime if is_complex:
+        context.enqueue_function[_complex_relu_kernel[dtype]](
+            x_buf, alpha_re, alpha_im, n, grid_dim=_num_blocks(Int(n)), block_dim=_block_dim,
+        )
+    else:
+        context.enqueue_function[_relu_kernel[dtype]](
+            x_buf, alpha_re, n, grid_dim=_num_blocks(Int(n)), block_dim=_block_dim,
+        )
+    return 0
+
+
+@export("mojo_gpu_relu")
+def relu(ctx: Handle, dtype: c_int, n: Int64, alpha: Handle, x: Handle) abi("C") -> c_int:
+    """
+    Compute x <- alpha max(0, x) elementwise for the vector 'x' of length n (for complex data types separately for the real
+    and imaginary parts), dispatched according to the numeric data type 'dtype'; 'alpha' points to a scalar of type 'dtype'.
+    """
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _relu_impl[DType.float32, False](ctx, n, _read_scalar[DType.float32](alpha, 0, "alpha"), 0, x)
+        if dtype == CT_DOUBLE_REAL:
+            return _relu_impl[DType.float64, False](ctx, n, _read_scalar[DType.float64](alpha, 0, "alpha"), 0, x)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _relu_impl[DType.float32, True](ctx, n,
+                _read_scalar[DType.float32](alpha, 0, "alpha"), _read_scalar[DType.float32](alpha, 1, "alpha"), x)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _relu_impl[DType.float64, True](ctx, n,
+                _read_scalar[DType.float64](alpha, 0, "alpha"), _read_scalar[DType.float64](alpha, 1, "alpha"), x)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU ReLU failed:", e)
+        return -1
+
+
+def _pow2_f64(e: Int64) -> Float64:
+    """
+    Exact power of two 2^e for an integer exponent e in the range of normal double-precision numbers, [-1022, 1023].
+    """
+    return bitcast[DType.float64](UInt64(e + 1023) << 52)
+
+
+def _exp_f64(x: Float64) -> Float64:
+    """
+    Exponential function in double precision, accurate to a few units in the last place.
+    (The generic 'exp' of the standard library has a relative error growing with |x|, around 1e-12 for |x| = 10, on some GPU targets.)
+    The argument is reduced as x = k ln(2) + r with integer k and |r| <= ln(2)/2 (Cody-Waite reduction with a two-part
+    representation of ln(2)), exp(r) is evaluated by its Taylor polynomial of degree 13, and the result is scaled by 2^k exactly.
+    """
+    if isnan(x):
+        return x
+    # results beyond the largest double-precision number
+    if x > 709.782712893384:
+        return Float64.MAX * 2
+    # results below the smallest subnormal double-precision number
+    if x < -745.1332191019412:
+        return 0
+    comptime log2e  = 1.4426950408889634074
+    comptime ln2_hi = 6.93147180369123816490e-01  # leading bits of ln(2), such that k ln2_hi is exact
+    comptime ln2_lo = 1.90821492927058770002e-10  # ln(2) - ln2_hi
+    var k = floor(x * log2e + 0.5)
+    var r = (x - k * ln2_hi) - k * ln2_lo
+    # Taylor polynomial of degree 13 in Horner form; truncation error below 1e-17 for |r| <= ln(2)/2
+    var p: Float64 = 1.0 / 6227020800.0  # 1/13!
+    p = p * r + 1.0 / 479001600.0        # 1/12!
+    p = p * r + 1.0 / 39916800.0         # 1/11!
+    p = p * r + 1.0 / 3628800.0          # 1/10!
+    p = p * r + 1.0 / 362880.0           # 1/9!
+    p = p * r + 1.0 / 40320.0            # 1/8!
+    p = p * r + 1.0 / 5040.0             # 1/7!
+    p = p * r + 1.0 / 720.0              # 1/6!
+    p = p * r + 1.0 / 120.0              # 1/5!
+    p = p * r + 1.0 / 24.0               # 1/4!
+    p = p * r + 1.0 / 6.0                # 1/3!
+    p = p * r + 0.5                      # 1/2!
+    p = p * r + 1.0
+    p = p * r + 1.0
+    var ki = Int64(k)
+    if ki > 1023:
+        return (p * 2) * _pow2_f64(ki - 1)
+    if ki < -1022:
+        # subnormal result: scale in two steps
+        return (p * _pow2_f64(ki + 54)) * _pow2_f64(-54)
+    return p * _pow2_f64(ki)
+
+
+def _silu_kernel[dtype: DType](
+    x: MutPointer[Scalar[dtype], MutAnyOrigin],
+    alpha: Scalar[dtype],
+    n: Int64,
+) where dtype.is_floating_point():
+    """
+    Compute x <- alpha f(x) elementwise for a real vector of length n, with f the SiLU function x / (1 + exp(-x)).
+    """
+    var i = global_idx.x
+    # kernel arguments must have fixed-width types
+    if i >= Int(n):
+        return
+    var v = x[unsafe_offset=i]
+    comptime if dtype == DType.float64:
+        x[unsafe_offset=i] = alpha * (v / (1 + _exp_f64(-v.cast[DType.float64]()).cast[dtype]()))
+    else:
+        x[unsafe_offset=i] = alpha * (v / (1 + exp(-v)))
+
+
+def _silu_impl[dtype: DType](ctx: Handle, n: Int64, alpha: Scalar[dtype], x_vec: Handle) raises -> c_int where dtype.is_floating_point():
+    """
+    Implementation of the scaled SiLU function x <- alpha x / (1 + exp(-x)) for real vectors of length n.
+    """
+    ref context = _context(ctx)
+    if n <= 0:
+        return 0
+    var x_buf = _borrow_buffer[dtype](context, x_vec, Int(n))
+    context.enqueue_function[_silu_kernel[dtype]](
+        x_buf, alpha, n, grid_dim=_num_blocks(Int(n)), block_dim=_block_dim,
+    )
+    return 0
+
+
+@export("mojo_gpu_silu")
+def silu(ctx: Handle, dtype: c_int, n: Int64, alpha: Handle, x: Handle) abi("C") -> c_int:
+    """
+    Compute x <- alpha x / (1 + exp(-x)) elementwise for the vector 'x' of length n, dispatched according to the real numeric
+    data type 'dtype' (complex data types are not supported); 'alpha' points to a scalar of type 'dtype'.
+    """
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _silu_impl[DType.float32](ctx, n, _read_scalar[DType.float32](alpha, 0, "alpha"), x)
+        if dtype == CT_DOUBLE_REAL:
+            return _silu_impl[DType.float64](ctx, n, _read_scalar[DType.float64](alpha, 0, "alpha"), x)
+        if dtype == CT_SINGLE_COMPLEX or dtype == CT_DOUBLE_COMPLEX:
+            # SiLU for complex numbers requires trigonometric functions, which are not available
+            # in double precision (and only as approximations in single precision) on all GPU targets
+            raise Error("SiLU is not supported for complex data types")
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU SiLU failed:", e)
         return -1
 
 
@@ -3265,6 +3459,138 @@ def copy_2d(ctx: Handle, dtype: c_int, rows: Int64, cols: Int64, src: Handle, sr
         raise Error("unsupported numeric data type ", dtype)
     except e:
         print("GPU two-dimensional copy failed:", e)
+        return -1
+
+
+# ________________________________________________________________________________________________________________________
+#
+# neighbor summation
+#
+# Summation over the incoming edges of each node of a graph, as in the interaction layer of equivariant message-passing
+# neural networks: phi[j, l^2 C + k (2l + 1) + m] = sum_{edges e into j} r[e, l C + k] y[e, l^2 + m] h[src(e), k],
+# for nodes j, channels k < C, angular quantum numbers l < L and m < 2l + 1. The incoming edges of each node are specified
+# in compressed sparse row format, such that the kernel can use one thread per output entry, which accumulates the
+# contributions of the edges in the given order (deterministic, without atomic operations).
+#
+
+def _neighbor_sum_kernel[dtype: DType](
+    phi: MutPointer[Scalar[dtype], MutAnyOrigin],
+    r: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    y: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    h: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    csr: ImmPointer[Int64, ImmutAnyOrigin],
+    num_nodes: Int64,
+    nnz: Int64,
+    num_channels: Int64,
+    dim_l: Int64,
+):
+    """
+    Compute one entry phi[j, l^2 C + k (2l + 1) + m] per thread. 'csr' contains the node offsets (num_nodes + 1 entries),
+    followed by the edge indices and the source nodes of the incoming edges (nnz entries each).
+    """
+    var idx = global_idx.x
+    # kernel arguments must have fixed-width types
+    var nc = Int(num_channels)
+    var nl = Int(dim_l)
+    var ncol = nc * nl * nl
+    if idx >= Int(num_nodes) * ncol:
+        return
+    var j = idx // ncol
+    var col = idx - j * ncol
+    # angular quantum number l of the column: l^2 C <= col < (l + 1)^2 C
+    var q = col // nc
+    var l = 0
+    while (l + 1) * (l + 1) <= q:
+        l += 1
+    var w = 2 * l + 1
+    var rem = col - l * l * nc
+    var k = rem // w
+    var lm = l * l + (rem - k * w)
+    var ids_start = Int(num_nodes) + 1
+    var src_start = ids_start + Int(nnz)
+    var acc: Scalar[dtype] = 0
+    for p in range(Int(csr[unsafe_offset=j]), Int(csr[unsafe_offset=j + 1])):
+        var e = Int(csr[unsafe_offset=ids_start + p])
+        var i = Int(csr[unsafe_offset=src_start + p])
+        acc += r[unsafe_offset=(e * nl + l) * nc + k] * y[unsafe_offset=e * nl * nl + lm] * h[unsafe_offset=i * nc + k]
+    phi[unsafe_offset=idx] = acc
+
+
+def _neighbor_sum_impl[dtype: DType](
+    ctx: Handle, num_nodes: Int64, num_edges: Int64, num_channels: Int64, dim_l: Int64,
+    node_offsets: Handle, edge_ids: Handle, edge_sources: Handle, r_t: Handle, y_t: Handle, h_t: Handle, phi_t: Handle,
+) raises -> c_int:
+    """
+    Validate the compressed sparse row description of the incoming edges (host arrays), copy it to a temporary GPU buffer
+    and launch the neighbor summation kernel.
+    """
+    ref context = _context(ctx)
+    if num_nodes < 0 or num_edges < 0 or num_channels <= 0 or dim_l <= 0:
+        raise Error("invalid dimensions")
+    if num_nodes == 0:
+        return 0
+    if not node_offsets:
+        raise Error("invalid 'node_offsets' (NULL pointer)")
+    var po = node_offsets.value().unsafe_bitcast[Int64]()
+    if po[unsafe_offset=0] != 0:
+        raise Error("first node offset must be zero")
+    for j in range(Int(num_nodes)):
+        if po[unsafe_offset=j + 1] < po[unsafe_offset=j]:
+            raise Error("node offsets must be non-decreasing")
+    var nnz = po[unsafe_offset=Int(num_nodes)]
+    var csr = List[Int64](capacity=Int(num_nodes) + 1 + 2 * Int(nnz))
+    for j in range(Int(num_nodes) + 1):
+        csr.append(po[unsafe_offset=j])
+    if nnz > 0:
+        if not edge_ids or not edge_sources:
+            raise Error("invalid 'edge_ids' or 'edge_sources' (NULL pointer)")
+        var pe = edge_ids.value().unsafe_bitcast[Int64]()
+        var ps = edge_sources.value().unsafe_bitcast[Int64]()
+        for p in range(Int(nnz)):
+            var e = pe[unsafe_offset=p]
+            if e < 0 or e >= num_edges:
+                raise Error("edge index ", e, " out of range [0, ", num_edges, ")")
+            csr.append(e)
+        for p in range(Int(nnz)):
+            var i = ps[unsafe_offset=p]
+            if i < 0 or i >= num_nodes:
+                raise Error("source node ", i, " out of range [0, ", num_nodes, ")")
+            csr.append(i)
+    var nc = Int(num_channels)
+    var nl = Int(dim_l)
+    var num_out = Int(num_nodes) * nc * nl * nl
+    var r_buf = _borrow_buffer[dtype](context, r_t, max(Int(num_edges) * nl * nc, 1))
+    var y_buf = _borrow_buffer[dtype](context, y_t, max(Int(num_edges) * nl * nl, 1))
+    var h_buf = _borrow_buffer[dtype](context, h_t, Int(num_nodes) * nc)
+    var phi_buf = _borrow_buffer[dtype](context, phi_t, num_out)
+    # copy the index arrays to a temporary GPU buffer (released in stream order after the kernel); for pageable host memory,
+    # the copy returns once the data has been staged, such that the host list may be released afterwards
+    var csr_buf = context.enqueue_create_buffer[DType.int64](len(csr))
+    context.enqueue_copy(csr_buf, csr.unsafe_ptr())
+    context.enqueue_function[_neighbor_sum_kernel[dtype]](
+        phi_buf, r_buf, y_buf, h_buf, csr_buf, num_nodes, nnz, num_channels, dim_l,
+        grid_dim=_num_blocks(num_out), block_dim=_block_dim,
+    )
+    return 0
+
+
+@export("mojo_gpu_neighbor_sum")
+def neighbor_sum(
+    ctx: Handle, dtype: c_int, num_nodes: Int64, num_edges: Int64, num_channels: Int64, dim_l: Int64,
+    node_offsets: Handle, edge_ids: Handle, edge_sources: Handle, r: Handle, y: Handle, h: Handle, phi: Handle,
+) abi("C") -> c_int:
+    """
+    Neighbor summation phi[j, l^2 C + k (2l + 1) + m] = sum_{edges e into j} r[e, l C + k] y[e, l^2 + m] h[src(e), k],
+    dispatched according to the real numeric data type 'dtype' (see the section description above and 'gpu_linalg.h').
+    """
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _neighbor_sum_impl[DType.float32](ctx, num_nodes, num_edges, num_channels, dim_l, node_offsets, edge_ids, edge_sources, r, y, h, phi)
+        if dtype == CT_DOUBLE_REAL:
+            return _neighbor_sum_impl[DType.float64](ctx, num_nodes, num_edges, num_channels, dim_l, node_offsets, edge_ids, edge_sources, r, y, h, phi)
+        raise Error("unsupported numeric data type ", dtype, " (only real data types are supported)")
+    except e:
+        print("GPU neighbor summation failed:", e)
         return -1
 
 

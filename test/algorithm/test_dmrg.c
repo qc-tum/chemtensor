@@ -9,17 +9,17 @@
 
 char* test_dmrg_singlesite()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_dmrg_singlesite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_dmrg_singlesite failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_dmrg_singlesite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_dmrg_singlesite failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 7;
@@ -214,11 +214,11 @@ char* test_dmrg_singlesite()
 	delete_mpo(&hamiltonian);
 	ct_free(qsite);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -226,17 +226,17 @@ char* test_dmrg_singlesite()
 
 char* test_dmrg_twosite()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_dmrg_twosite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_dmrg_twosite failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_dmrg_twosite.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_dmrg_twosite failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 6;
@@ -434,11 +434,11 @@ char* test_dmrg_twosite()
 	delete_mpo(&hamiltonian);
 	ct_free(qsite);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }

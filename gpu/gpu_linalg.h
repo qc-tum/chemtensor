@@ -89,6 +89,14 @@ int mojo_gpu_rscal(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long
 /// \brief Enqueue the elementwise complex conjugation of the vector x of length n (no effect for real data types).
 int mojo_gpu_conj(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, mojo_gpu_tensor* x);
 
+/// \brief Enqueue x <- alpha max(0, x) elementwise (ReLU activation function) for the vector x of length n, with 'alpha'
+/// pointing to a scalar of type 'dtype'. For complex data types, ReLU is applied separately to the real and imaginary parts.
+int mojo_gpu_relu(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const void* alpha, mojo_gpu_tensor* x);
+
+/// \brief Enqueue x <- alpha x / (1 + exp(-x)) elementwise (SiLU activation function) for the vector x of length n, with 'alpha'
+/// pointing to a scalar of type 'dtype'. Only real data types are supported (returns -1 for complex data types).
+int mojo_gpu_silu(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const void* alpha, mojo_gpu_tensor* x);
+
 /// \brief Compute the Euclidean norm of the vector x of length n (as BLAS ?nrm2 with unit stride), and store it as double in host memory 'result'.
 /// Overflow and underflow are avoided by the scaling algorithm of reference BLAS/LAPACK (Blue's algorithm, as in LAPACK 3.10 and later).
 /// Complex vectors are treated as real vectors of twice the length. In contrast to the other numerical operations,
@@ -243,6 +251,18 @@ int mojo_gpu_copy_2d(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_lo
 /// 'r' must provide space for (product of all sdim[k] * tdim[k]) entries.
 int mojo_gpu_kronecker(mojo_gpu_context* ctx, const enum numeric_type dtype, const int ndim, const ct_long* sdim, const ct_long* tdim,
 	const mojo_gpu_tensor* s, const mojo_gpu_tensor* t, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the summation over the incoming edges of each node of a graph (as in the interaction layer of equivariant message-passing neural networks):
+/// phi[j, l^2 C + k (2l + 1) + m] = sum_{edges e into j} r[e, l C + k] y[e, l^2 + m] h[src(e), k]
+/// for nodes 0 <= j < num_nodes, channels 0 <= k < C = 'num_channels', angular quantum numbers 0 <= l < L = 'dim_l' and 0 <= m < 2l + 1,
+/// with the row-major matrices r: num_edges x (L C), y: num_edges x L^2, h: num_nodes x C, and phi: num_nodes x (C L^2), which is overwritten.
+/// The incoming edges of node j are given in compressed sparse row format by the host arrays 'node_offsets' (length num_nodes + 1, with node_offsets[0] = 0),
+/// 'edge_ids' and 'edge_sources' (length node_offsets[num_nodes] each): the entries p = node_offsets[j], ..., node_offsets[j + 1] - 1 specify the edge index e
+/// (row of r and y) and the source node src(e) (row of h). The contributions are accumulated in this order, without atomic operations.
+/// Only real data types are supported. The host arrays may be modified or released once the function returns.
+int mojo_gpu_neighbor_sum(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long num_nodes, ct_long num_edges, ct_long num_channels, ct_long dim_l,
+	const ct_long* node_offsets, const ct_long* edge_ids, const ct_long* edge_sources,
+	const mojo_gpu_tensor* r, const mojo_gpu_tensor* y, const mojo_gpu_tensor* h, mojo_gpu_tensor* phi);
 
 /// \brief Enqueue the matrix multiplication C <- alpha op(A) op(B) + beta C, with op(A): m x k, op(B): k x n, C: m x n
 /// (tensors interpreted as row-major matrices), where op(A) = A^T if 'trans_a' is non-zero (A stored as k x m matrix)

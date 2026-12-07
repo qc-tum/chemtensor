@@ -29,7 +29,19 @@ int main()
 	ct_verbosity = CT_VERBOSITY_BASIC;
 
 	logprint(ct_logo);
-	logprint("Git version: %s\n\n", CT_GIT_VERSION);
+	logprint("Git version: %s\n", CT_GIT_VERSION);
+
+	#ifdef CT_ENABLE_GPU
+	// GPU device context
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		logerror("creating GPU context failed\n");
+		return -1;
+	}
+	logprint("GPU support enabled\n");
+	#endif
+
+	logprint("\n");
 
 	// number of spin-endowed lattice sites (local dimension is 4)
 	const int nsites = 6;
@@ -50,7 +62,7 @@ int main()
 
 	// construct MPO representation of Hamiltonian
 	struct su2_mpo hamiltonian;
-	construct_fermi_hubbard_1d_su2_mpo(nsites, t, u, mu, &hamiltonian);
+	construct_fermi_hubbard_1d_su2_mpo(CT_GPU_CTX_ARG(ctx) nsites, t, u, mu, &hamiltonian);
 	if (!su2_mpo_is_consistent(&hamiltonian)) {
 		logerror("internal consistency check for SU(2) symmetric Fermi-Hubbard Hamiltonian MPO failed");
 		return -1;
@@ -65,7 +77,7 @@ int main()
 		const qnumber max_bond_irrep = 5;
 		const ct_long max_bond_dim_degen = 12;
 
-		construct_random_su2_mps(hamiltonian.a[0].dtype, hamiltonian.nsites,
+		construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) hamiltonian.a[0].dtype, hamiltonian.nsites,
 			&hamiltonian.a[0].outer_irreps[1], hamiltonian.a[0].dim_degen[1],
 			irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
 		if (!su2_mps_is_consistent(&psi)) {
@@ -98,7 +110,7 @@ int main()
 	{
 		// use a standard (instead of SU(2) symmetric) MPO since conversion to matrix form would take too long
 		struct mpo_assembly assembly;
-		construct_fermi_hubbard_1d_mpo_assembly(nsites, t, u, mu, &assembly);
+		construct_fermi_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, t, u, mu, &assembly);
 		struct mpo hamiltonian_mpo;
 		mpo_from_assembly(&assembly, &hamiltonian_mpo);
 		delete_mpo_assembly(&assembly);
@@ -129,7 +141,11 @@ int main()
 		logerror("computing reference eigenvalues failed");
 		return -3;
 	}
-	const double en_ref = ((double*)w_ref.data)[0];
+	// copy eigenvalues to host memory (downloading them from GPU memory if GPU support is enabled)
+	double* w_ref_data = ct_malloc(dense_tensor_num_elements(&w_ref) * sizeof(double));
+	dense_tensor_copy_to_host(&w_ref, w_ref_data);
+	const double en_ref = w_ref_data[0];
+	ct_free(w_ref_data);
 	logprint("reference ground state energy: %.15g\n", en_ref);
 
 	logprint("energy after each DMRG sweep:\n");
@@ -142,6 +158,10 @@ int main()
 	delete_su2_dmrg_twosite_info(&info);
 	delete_su2_mps(&psi);
 	delete_su2_mpo(&hamiltonian);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	if (fd_log != NULL)
 	{

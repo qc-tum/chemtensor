@@ -6,6 +6,7 @@
 #include "aligned_memory.h"
 #include "rng.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -13,6 +14,13 @@
 
 char* test_su2_tensor_norm2()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(34, &rng_state);
 
@@ -83,7 +91,7 @@ char* test_su2_tensor_norm2()
 
 			const int ndim_logical = 5 - ndim_auxiliary;
 
-			allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 			// delete some charge sectors
 			su2_tensor_delete_charge_sector_by_index(&t, 1);
@@ -118,12 +126,23 @@ char* test_su2_tensor_norm2()
 		delete_su2_tensor(&t);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_swap_tree_axes()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	for (int ndim_auxiliary = 0; ndim_auxiliary < 2; ndim_auxiliary++)
 	{
 		// construct an SU(2) tensor 't'
@@ -191,7 +210,7 @@ char* test_su2_tensor_swap_tree_axes()
 
 			const int ndim_logical = 5 - ndim_auxiliary;
 
-			allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 			// delete some charge sectors
 			su2_tensor_delete_charge_sector_by_index(&t, 2);
@@ -239,12 +258,23 @@ char* test_su2_tensor_swap_tree_axes()
 		delete_su2_tensor(&t);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_add_auxiliary_axis()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	for (int m = 0; m < 2; m++)  // whether to insert the auxiliary axis on the left or right
 	{
 		// construct an SU(2) tensor 't'
@@ -300,7 +330,7 @@ char* test_su2_tensor_add_auxiliary_axis()
 			const int ndim_logical   = 3;
 			const int ndim_auxiliary = 1;
 
-			allocate_su2_tensor(CT_SINGLE_REAL, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_REAL, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 			// delete some charge sectors
 			su2_tensor_delete_charge_sector_by_index(&t, 2);
@@ -352,12 +382,23 @@ char* test_su2_tensor_add_auxiliary_axis()
 		delete_su2_tensor(&t);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_transpose()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// construct an SU(2) tensor 't'
 	struct su2_tensor t;
 	{
@@ -420,7 +461,7 @@ char* test_su2_tensor_transpose()
 		const int ndim_logical   = 3;
 		const int ndim_auxiliary = 2;
 
-		allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 		// delete some charge sectors
 		qnumber jlist_del1[7];
@@ -469,12 +510,23 @@ char* test_su2_tensor_transpose()
 	delete_su2_tensor(&t_tp);
 	delete_su2_tensor(&t);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_fmove()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int ndim = 7;
 
 	// construct the fuse and split tree
@@ -539,7 +591,7 @@ char* test_su2_tensor_fmove()
 	const int ndim_auxiliary = 0;
 
 	struct su2_tensor t;
-	allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 	if (!su2_tensor_is_consistent(&t)) {
 		return "internal consistency check for SU(2) tensor failed";
@@ -602,12 +654,23 @@ char* test_su2_tensor_fmove()
 	delete_su2_tensor(&r);
 	delete_su2_tensor(&t);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_reverse_axis_simple()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	const int i_ax_rev_list[] = { 0, 2, 3, 4 };
 	for (int m = 0; m < (int)ARRLEN(i_ax_rev_list); m++)
 	{
@@ -677,7 +740,7 @@ char* test_su2_tensor_reverse_axis_simple()
 			const int ndim_logical   = 4;
 			const int ndim_auxiliary = 1;
 
-			allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 			// delete some charge sectors
 			qnumber jlist_del1[7];
@@ -932,7 +995,7 @@ char* test_su2_tensor_reverse_axis_simple()
 				const int ndim_logical   = 2;
 				const int ndim_auxiliary = 1;
 
-				allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cup);
+				allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cup);
 			}
 			else if (i_ax_rev == 2)
 			{
@@ -958,7 +1021,7 @@ char* test_su2_tensor_reverse_axis_simple()
 				const int ndim_logical   = 2;
 				const int ndim_auxiliary = 1;
 
-				allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cup);
+				allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cup);
 			}
 			else
 			{
@@ -1041,7 +1104,7 @@ char* test_su2_tensor_reverse_axis_simple()
 				const int ndim_logical   = 2;
 				const int ndim_auxiliary = 1;
 
-				allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cap);
+				allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cap);
 			}
 			else if (i_ax_rev == 4)
 			{
@@ -1069,7 +1132,7 @@ char* test_su2_tensor_reverse_axis_simple()
 				const int ndim_logical   = 2;
 				const int ndim_auxiliary = 1;
 
-				allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cap);
+				allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_cap);
 			}
 			else
 			{
@@ -1110,13 +1173,15 @@ char* test_su2_tensor_reverse_axis_simple()
 		// all entries should be 0, 1 or -1
 		{
 			const ct_long nelem = dense_tensor_num_elements(&omega_dns);
-			const scomplex* data = omega_dns.data;
+			scomplex* data = ct_malloc(nelem * sizeof(scomplex));
+			dense_tensor_copy_to_host(&omega_dns, data);
 			const float tol = 1e-5;
 			for (ct_long i = 0; i < nelem; i++) {
 				if ((cabsf(data[i]) > tol) && (cabsf(data[i] - 1) > tol) && (cabsf(data[i] + 1) > tol)) {
 					return "'cup' tensor has unexpected entry not equal to 0, 1 or -1";
 				}
 			}
+			ct_free(data);
 		}
 
 		// contract with dense "omega" tensor to obtain reference tensor
@@ -1169,12 +1234,23 @@ char* test_su2_tensor_reverse_axis_simple()
 		delete_su2_tensor(&t);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_fuse_axes()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// construct an SU(2) tensor 't'
 	struct su2_tensor t;
 	{
@@ -1239,7 +1315,7 @@ char* test_su2_tensor_fuse_axes()
 		const int ndim_logical   = 4;
 		const int ndim_auxiliary = 1;
 
-		allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 		// delete some charge sectors
 		qnumber jlist_del1[7];
@@ -1323,7 +1399,7 @@ char* test_su2_tensor_fuse_axes()
 		const int ndim_logical   = 3;
 		const int ndim_auxiliary = 0;
 
-		allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_fuse);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_fuse);
 
 		if (!su2_tensor_is_consistent(&u_fuse)) {
 			return "internal consistency check for SU(2) tensor failed";
@@ -1346,7 +1422,7 @@ char* test_su2_tensor_fuse_axes()
 			// set "degeneracy" tensor to (padded) identity
 			struct dense_tensor identity;
 			const ct_long dim_id[2] = { d->dim[1]*d->dim[2], d->dim[1]*d->dim[2] };
-			allocate_dense_tensor(d->dtype, 2, dim_id, &identity);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) d->dtype, 2, dim_id, &identity);
 			dense_tensor_set_identity(&identity);
 			ct_long pb;
 			if (jlist[0] == 1 && jlist[1] == 2 && jlist[2] == 1) {
@@ -1412,7 +1488,13 @@ char* test_su2_tensor_fuse_axes()
 	}
 
 	// compare
-	if (!dense_su2_tensor_allclose(&r_dns_ref, &r, 1e-5)) {
+	// on GPUs, large single-precision matrix products may use reduced-precision matrix units (such as TF32 tensor cores on NVIDIA GPUs)
+	#ifndef CT_ENABLE_GPU
+	const double tol = 1e-5;
+	#else
+	const double tol = 5e-3;
+	#endif
+	if (!dense_su2_tensor_allclose(&r_dns_ref, &r, tol)) {
 		return "tensor resulting from fusing two axes of an SU(2) tensor does not match reference";
 	}
 
@@ -1485,12 +1567,23 @@ char* test_su2_tensor_fuse_axes()
 	delete_su2_tensor(&r);
 	delete_su2_tensor(&t);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_fuse_axes_add_auxiliary()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(41, &rng_state);
 
@@ -1584,7 +1677,7 @@ char* test_su2_tensor_fuse_axes_add_auxiliary()
 				const int ndim_logical   = 5;
 				const int ndim_auxiliary = 1;
 
-				allocate_su2_tensor(CT_DOUBLE_REAL, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+				allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 				// delete some charge sectors
 				su2_tensor_delete_charge_sector_by_index(&t, 4);
@@ -1688,12 +1781,23 @@ char* test_su2_tensor_fuse_axes_add_auxiliary()
 		}
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_split_axis()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// construct an SU(2) tensor 't'
 	struct su2_tensor t;
 	{
@@ -1751,7 +1855,7 @@ char* test_su2_tensor_split_axis()
 		const int ndim_logical   = 4;
 		const int ndim_auxiliary = 0;
 
-		allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 		// delete some charge sectors
 		qnumber jlist_del1[5];
@@ -1883,7 +1987,7 @@ char* test_su2_tensor_split_axis()
 		const int ndim_logical   = 3;
 		const int ndim_auxiliary = 0;
 
-		allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_split);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &u_split);
 
 		if (!su2_tensor_is_consistent(&u_split)) {
 			return "internal consistency check for SU(2) tensor failed";
@@ -1906,7 +2010,7 @@ char* test_su2_tensor_split_axis()
 			// set "degeneracy" tensor to (padded) identity
 			struct dense_tensor identity;
 			const ct_long dim_id[2] = { d->dim[1]*d->dim[2], d->dim[1]*d->dim[2] };
-			allocate_dense_tensor(d->dtype, 2, dim_id, &identity);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) d->dtype, 2, dim_id, &identity);
 			dense_tensor_set_identity(&identity);
 			ct_long pb = 0;
 			ct_long pa = 0;
@@ -1978,12 +2082,23 @@ char* test_su2_tensor_split_axis()
 	delete_su2_tensor(&r);
 	delete_su2_tensor(&t);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_slice()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// construct an SU(2) tensor 't'
 	struct su2_tensor t;
 	{
@@ -2048,7 +2163,7 @@ char* test_su2_tensor_slice()
 		const int ndim_logical   = 4;
 		const int ndim_auxiliary = 1;
 
-		allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 		// delete some charge sectors
 		su2_tensor_delete_charge_sector_by_index(&t, 1);
@@ -2140,12 +2255,23 @@ char* test_su2_tensor_slice()
 	delete_su2_tensor(&r);
 	delete_su2_tensor(&t);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_slice_scale()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(44, &rng_state);
 
@@ -2219,7 +2345,7 @@ char* test_su2_tensor_slice_scale()
 		const int ndim_logical   = 4;
 		const int ndim_auxiliary = 2;
 
-		allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 		// delete some charge sectors
 		su2_tensor_delete_charge_sector_by_index(&t, 0);
@@ -2245,8 +2371,8 @@ char* test_su2_tensor_slice_scale()
 	}
 	struct dense_tensor s;
 	const ct_long sdim[1] = { ARRLEN(fac) };
-	allocate_dense_tensor(CT_DOUBLE_REAL, 1, sdim, &s);
-	memcpy(s.data, fac, sizeof(fac));
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 1, sdim, &s);
+	dense_tensor_copy_from_host(fac, &s);
 
 	struct su2_tensor r;
 	su2_tensor_slice_scale(&t, i_ax_slice, ind_slice, &s, &r);
@@ -2308,8 +2434,8 @@ char* test_su2_tensor_slice_scale()
 
 	struct dense_tensor s_slice_dns;
 	const ct_long ssd_dim[1] = { nind_dns };
-	allocate_dense_tensor(s.dtype, 1, ssd_dim, &s_slice_dns);
-	memcpy(s_slice_dns.data, fac_slice_dns, nind_dns * sizeof(double));
+	allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) s.dtype, 1, ssd_dim, &s_slice_dns);
+	dense_tensor_copy_from_host(fac_slice_dns, &s_slice_dns);
 	ct_free(fac_slice_dns);
 
 	struct dense_tensor r_ref;
@@ -2329,12 +2455,23 @@ char* test_su2_tensor_slice_scale()
 	delete_su2_tensor(&r);
 	delete_su2_tensor(&t);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_contract_simple()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(45, &rng_state);
 
@@ -2408,7 +2545,7 @@ char* test_su2_tensor_contract_simple()
 		const int ndim_logical   = 4;
 		const int ndim_auxiliary = 2;
 
-		allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &s);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &s);
 
 		if (!su2_tensor_is_consistent(&s)) {
 			return "internal consistency check for SU(2) tensor failed";
@@ -2493,7 +2630,7 @@ char* test_su2_tensor_contract_simple()
 		const int ndim_logical   = 5;
 		const int ndim_auxiliary = 1;
 
-		allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 		if (!su2_tensor_is_consistent(&t)) {
 			return "internal consistency check for SU(2) tensor failed";
@@ -2665,12 +2802,23 @@ char* test_su2_tensor_contract_simple()
 	delete_su2_tensor(&t);
 	delete_su2_tensor(&s);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_contract_yoga()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(46, &rng_state);
 
@@ -2740,7 +2888,7 @@ char* test_su2_tensor_contract_yoga()
 			const int ndim_logical   = 4;
 			const int ndim_auxiliary = 0;
 
-			allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &s);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &s);
 
 			// delete some charge sectors, to probe yoga transformation with missing sectors
 			const qnumber jlist_del1[5] = { 1, 1, 1, 1, 2 };
@@ -2830,7 +2978,7 @@ char* test_su2_tensor_contract_yoga()
 			const int ndim_logical   = 4;
 			const int ndim_auxiliary = 1;
 
-			allocate_su2_tensor(CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 			// delete some charge sectors, to probe yoga transformation with missing sectors
 			const qnumber jlist_del1[7] = { 3, 0, 3, 2, 0, 3, 0 };
@@ -2887,7 +3035,13 @@ char* test_su2_tensor_contract_yoga()
 		dense_tensor_dot(numeric_one(s_dns_perm.dtype), &s_dns_perm, TENSOR_AXIS_RANGE_TRAILING, &t_dns_perm, TENSOR_AXIS_RANGE_LEADING, 1, &r_dns_ref);
 
 		// compare
-		if (!dense_su2_tensor_allclose(&r_dns_ref, &r, 1e-5)) {
+		// on GPUs, large single-precision matrix products may use reduced-precision matrix units (such as TF32 tensor cores on NVIDIA GPUs)
+		#ifndef CT_ENABLE_GPU
+		const double tol = 1e-5;
+		#else
+		const double tol = 2e-2;
+		#endif
+		if (!dense_su2_tensor_allclose(&r_dns_ref, &r, tol)) {
 			return "tensor resulting from contraction of two SU(2) tensors does not match reference";
 		}
 
@@ -2902,6 +3056,10 @@ char* test_su2_tensor_contract_yoga()
 		delete_su2_tensor(&s);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
@@ -2913,7 +3071,13 @@ char* test_su2_to_dense_tensor()
 		return "'H5Fopen' in test_su2_to_dense_tensor failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 
 	const int ndim = 7;
 
@@ -2977,7 +3141,7 @@ char* test_su2_to_dense_tensor()
 	const int ndim_auxiliary = 1;
 
 	struct su2_tensor t;
-	allocate_su2_tensor(CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &t);
 
 	if (!su2_tensor_is_consistent(&t)) {
 		return "internal consistency check for SU(2) tensor failed";
@@ -3006,11 +3170,11 @@ char* test_su2_to_dense_tensor()
 		const ct_long d = su2_tensor_dim_logical_axis(&t, i);
 		const ct_long dim[2] = { d, d };
 		struct dense_tensor w;
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &w);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &w);
 
 		char varname[1024];
 		sprintf(varname, "w%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, w.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &w) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -3045,7 +3209,10 @@ char* test_su2_to_dense_tensor()
 	delete_dense_tensor(&t_dns);
 	delete_su2_tensor(&t);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -3054,13 +3221,25 @@ char* test_su2_to_dense_tensor()
 
 char* test_su2_dense_tensor_dot()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(48, &rng_state);
 
 	// data types
 	for (enum numeric_type dtype = 0; dtype < CT_NUM_NUMERIC_TYPES; dtype++)
 	{
+		// on GPUs, large single-precision matrix products may use reduced-precision matrix units (such as TF32 tensor cores on NVIDIA GPUs)
+		#ifndef CT_ENABLE_GPU
 		const double tol = (numeric_real_type(dtype) == CT_SINGLE_REAL ? 1e-5 : 1e-13);
+		#else
+		const double tol = (numeric_real_type(dtype) == CT_SINGLE_REAL ? 1e-3 : 1e-13);
+		#endif
 
 		// construct an SU(2) tensor 's'
 		struct su2_tensor s;
@@ -3126,7 +3305,7 @@ char* test_su2_dense_tensor_dot()
 			const int ndim_logical   = 4;
 			const int ndim_auxiliary = 1;
 
-			allocate_su2_tensor(dtype, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &s);
+			allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, &s);
 
 			// delete some charge sectors
 			su2_tensor_delete_charge_sector_by_index(&s, 0);
@@ -3168,7 +3347,7 @@ char* test_su2_dense_tensor_dot()
 							dim_t[i_ax_offset_t + i] = su2_tensor_dim_logical_axis(&s, i_ax_offset_s + i);
 						}
 
-						allocate_dense_tensor(dtype, ndim_t, dim_t, &t);
+						allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) dtype, ndim_t, dim_t, &t);
 
 						ct_numeric alpha;
 						numeric_from_double(0.05, t.dtype, alpha);
@@ -3209,12 +3388,23 @@ char* test_su2_dense_tensor_dot()
 		delete_su2_tensor(&s);
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_qr()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(49, &rng_state);
 
@@ -3299,7 +3489,7 @@ char* test_su2_tensor_qr()
 						dim_degen1,
 					};
 
-					allocate_su2_tensor(CT_DOUBLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
+					allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
 					delete_su2_fuse_split_tree(&tree);
 
 					// delete a charge sector
@@ -3390,12 +3580,23 @@ char* test_su2_tensor_qr()
 		}
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_rq()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(50, &rng_state);
 
@@ -3480,7 +3681,7 @@ char* test_su2_tensor_rq()
 						dim_degen1,
 					};
 
-					allocate_su2_tensor(CT_SINGLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
+					allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
 					delete_su2_fuse_split_tree(&tree);
 
 					// delete a charge sector
@@ -3571,12 +3772,23 @@ char* test_su2_tensor_rq()
 		}
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_tensor_svd()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(51, &rng_state);
 
@@ -3665,7 +3877,7 @@ char* test_su2_tensor_svd()
 							dim_degen1,
 						};
 
-						allocate_su2_tensor(idtype, 2, 1, &tree, outer_irreps, dim_degen, &a);
+						allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) idtype, 2, 1, &tree, outer_irreps, dim_degen, &a);
 						delete_su2_fuse_split_tree(&tree);
 
 						// delete a charge sector
@@ -3728,34 +3940,31 @@ char* test_su2_tensor_svd()
 					// take multiplicities of singular values into account
 					struct dense_tensor s_expanded;
 					const ct_long dim_s_expanded[1] = { u_dns.dim[1] };
-					allocate_dense_tensor(s.dtype, 1, dim_s_expanded, &s_expanded);
+					allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) s.dtype, 1, dim_s_expanded, &s_expanded);
+					// expand the singular values in host memory
+					const size_t s_dtype_size = sizeof_numeric_type(s.dtype);
+					int8_t* s_data          = ct_malloc(s.dim[0] * s_dtype_size);
+					int8_t* s_expanded_data = ct_malloc(s_expanded.dim[0] * s_dtype_size);
+					dense_tensor_copy_to_host(&s, s_data);
 					ct_long count = 0;
 					for (ct_long i = 0; i < s.dim[0]; i++)
 					{
 						if (multiplicities[i] <= 0) {
 							return "each singular value multiplicity after SU(2) symmetric singular value decomposition must at least be 1";
 						}
-						if (s.dtype == CT_SINGLE_REAL)
-						{
-							const float* s_data = s.data;
-							float* s_expanded_data = s_expanded.data;
-							for (ct_long k = 0; k < multiplicities[i]; k++) {
-								s_expanded_data[count++] = s_data[i];
+						for (ct_long k = 0; k < multiplicities[i]; k++) {
+							if (count >= s_expanded.dim[0]) {
+								return "number of singular values (including multiplicities) exceeds logical inner dimension after SU(2) symmetric singular value decomposition";
 							}
-						}
-						else
-						{
-							assert(s.dtype == CT_DOUBLE_REAL);
-							const double* s_data = s.data;
-							double* s_expanded_data = s_expanded.data;
-							for (ct_long k = 0; k < multiplicities[i]; k++) {
-								s_expanded_data[count++] = s_data[i];
-							}
+							memcpy(s_expanded_data + (count++) * s_dtype_size, s_data + i * s_dtype_size, s_dtype_size);
 						}
 					}
 					if (count != s_expanded.dim[0]) {
 						return "number of singular values (including multiplicities) does not match logical inner dimension after SU(2) symmetric singular value decomposition";
 					}
+					dense_tensor_copy_from_host(s_expanded_data, &s_expanded);
+					ct_free(s_expanded_data);
+					ct_free(s_data);
 					struct dense_tensor us_dns;
 					dense_tensor_multiply_pointwise(&u_dns, &s_expanded, TENSOR_AXIS_RANGE_TRAILING, &us_dns);
 					delete_dense_tensor(&s_expanded);
@@ -3780,6 +3989,10 @@ char* test_su2_tensor_svd()
 			}
 		}
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

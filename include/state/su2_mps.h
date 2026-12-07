@@ -25,7 +25,7 @@ struct su2_mps
 
 void allocate_empty_su2_mps(const int nsites, struct su2_mps* mps);
 
-void allocate_su2_mps(
+void allocate_su2_mps(CT_GPU_CTX_PARAM(ctx)
 	const enum numeric_type dtype, const int nsites,
 	const struct su2_irreducible_list* site_irreps, const ct_long* site_dim_degen,
 	const struct su2_irreducible_list* bond_irreps, const ct_long** bond_dim_degen,
@@ -33,7 +33,7 @@ void allocate_su2_mps(
 
 void delete_su2_mps(struct su2_mps* mps);
 
-void construct_random_su2_mps(
+void construct_random_su2_mps(CT_GPU_CTX_PARAM(ctx)
 	const enum numeric_type dtype, const int nsites,
 	const struct su2_irreducible_list* site_irreps, const ct_long* site_dim_degen, const qnumber irrep_sector,
 	const qnumber max_bond_irrep, const ct_long max_bond_dim_degen,

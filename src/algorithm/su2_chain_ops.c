@@ -1,7 +1,6 @@
 /// \file su2_chain_ops.c
 /// \brief Higher-level tensor network operations on a chain topology for SU(2) symmetric tensors.
 
-#include <string.h>
 #include <assert.h>
 #include "su2_chain_ops.h"
 #include "aligned_memory.h"
@@ -13,7 +12,7 @@
 /// assuming that the degeneracy dimensions of all trailing virtual bonds are 1, and
 /// that the 'j' quantum numbers of the trailing virtual bonds are 'irrep_sector_state' for the states and 0 for the operator.
 ///
-void su2_create_dummy_operator_block_right(const enum numeric_type dtype, const qnumber irrep_sector_state, struct su2_tensor* r)
+void su2_create_dummy_operator_block_right(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const qnumber irrep_sector_state, struct su2_tensor* r)
 {
 	assert(irrep_sector_state >= 0);
 
@@ -58,7 +57,7 @@ void su2_create_dummy_operator_block_right(const enum numeric_type dtype, const 
 		dim_degen_0_one
 	};
 
-	allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, r);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, r);
 
 	ct_free(dim_degen_s_one);
 
@@ -66,7 +65,7 @@ void su2_create_dummy_operator_block_right(const enum numeric_type dtype, const 
 	assert(r->charge_sectors.nsec == 1);
 	assert(r->degensors[0] != NULL);
 	assert(dense_tensor_num_elements(r->degensors[0]) == 1);
-	memcpy(r->degensors[0]->data, numeric_one(dtype), sizeof_numeric_type(dtype));
+	dense_tensor_copy_from_host(numeric_one(dtype), r->degensors[0]);
 }
 
 
@@ -75,7 +74,7 @@ void su2_create_dummy_operator_block_right(const enum numeric_type dtype, const 
 /// \brief Create a dummy left operator block for computing the operator average of SU(2) symmetric tensors,
 /// assuming that all leading virtual bonds are "trivial" (quantum number 0 and degeneracy dimension 1).
 ///
-void su2_create_dummy_operator_block_left(const enum numeric_type dtype, struct su2_tensor* l)
+void su2_create_dummy_operator_block_left(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, struct su2_tensor* l)
 {
 	// construct the fuse and split tree
 	//
@@ -115,13 +114,13 @@ void su2_create_dummy_operator_block_left(const enum numeric_type dtype, struct 
 		dim_degen_one,
 	};
 
-	allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, l);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, l);
 
 	// set single entry of degeneracy tensor to 1
 	assert(l->charge_sectors.nsec == 1);
 	assert(l->degensors[0] != NULL);
 	assert(dense_tensor_num_elements(l->degensors[0]) == 1);
-	memcpy(l->degensors[0]->data, numeric_one(dtype), sizeof_numeric_type(dtype));
+	dense_tensor_copy_from_host(numeric_one(dtype), l->degensors[0]);
 }
 
 
@@ -404,7 +403,7 @@ void su2_compute_right_operator_blocks(const struct su2_mps* restrict psi, const
 	assert( op->a[nsites - 1].outer_irreps[3].num == 1);
 	assert( op->a[nsites - 1].outer_irreps[3].jlist[0] == 0);
 	const qnumber irrep_sector = psi->a[nsites - 1].outer_irreps[2].jlist[0];
-	su2_create_dummy_operator_block_right(psi->a[nsites - 1].dtype, irrep_sector, &r_list[nsites - 1]);
+	su2_create_dummy_operator_block_right(CT_GPU_CTX_ARG(psi->a[nsites - 1].ctx) psi->a[nsites - 1].dtype, irrep_sector, &r_list[nsites - 1]);
 
 	for (int i = nsites - 1; i > 0; i--)
 	{
@@ -432,7 +431,7 @@ void su2_mpo_inner_product(const struct su2_mps* chi, const struct su2_mpo* op, 
 	assert( op->a[nsites - 1].outer_irreps[3].num == 1);
 	assert( op->a[nsites - 1].outer_irreps[3].jlist[0] == 0);
 	const qnumber irrep_sector = psi->a[nsites - 1].outer_irreps[2].jlist[0];
-	su2_create_dummy_operator_block_right(psi->a[nsites - 1].dtype, irrep_sector, &r);
+	su2_create_dummy_operator_block_right(CT_GPU_CTX_ARG(psi->a[nsites - 1].ctx) psi->a[nsites - 1].dtype, irrep_sector, &r);
 
 	for (int i = nsites - 1; i >= 0; i--)
 	{
@@ -453,7 +452,7 @@ void su2_mpo_inner_product(const struct su2_mps* chi, const struct su2_mpo* op, 
 	assert(dense_tensor_num_elements(r.degensors[0]) == 1);
 
 	// store single entry in return argument
-	memcpy(ret, r.degensors[0]->data, sizeof_numeric_type(r.degensors[0]->dtype));
+	dense_tensor_copy_to_host(r.degensors[0], ret);
 
 	delete_su2_tensor(&r);
 }

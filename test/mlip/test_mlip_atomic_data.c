@@ -7,6 +7,13 @@
 
 char* test_mlip_atomic_data_from_configuration()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// dimethyl carbonate molecule
 	const double positions[] = {
 		-0.06354920,   0.02615914,   0.03273994,
@@ -31,17 +38,18 @@ char* test_mlip_atomic_data_from_configuration()
 	{
 		struct atomic_configuration config;
 		const ct_long dim_pos[2] = { 12, 3 };
-		allocate_dense_tensor(idtype, 2, dim_pos, &config.positions);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) idtype, 2, dim_pos, &config.positions);
 		if (config.positions.dtype == CT_SINGLE_REAL)
 		{
-			float* pdata = config.positions.data;
+			float pdata[ARRLEN(positions)];
 			for (int j = 0; j < (int)ARRLEN(positions); j++) {
 				pdata[j] = (float)positions[j];
 			}
+			dense_tensor_copy_from_host(pdata, &config.positions);
 		}
 		else
 		{
-			memcpy(config.positions.data, positions, sizeof(positions));
+			dense_tensor_copy_from_host(positions, &config.positions);
 		}
 		config.atomic_numbers = atomic_numbers;
 
@@ -61,7 +69,7 @@ char* test_mlip_atomic_data_from_configuration()
 		struct dense_tensor node_attrs_ref;
 		{
 			const ct_long dim_attrs[2] = { 12, 3 };
-			allocate_dense_tensor(idtype, 2, dim_attrs, &node_attrs_ref);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) idtype, 2, dim_attrs, &node_attrs_ref);
 			// one-hot encoding
 			const double node_attrs_ref_data[] = {
 				0., 1., 0.,
@@ -79,14 +87,15 @@ char* test_mlip_atomic_data_from_configuration()
 			};
 			if (node_attrs_ref.dtype == CT_SINGLE_REAL)
 			{
-				float* adata = node_attrs_ref.data;
+				float adata[ARRLEN(node_attrs_ref_data)];
 				for (int j = 0; j < (int)ARRLEN(node_attrs_ref_data); j++) {
 					adata[j] = (float)node_attrs_ref_data[j];
 				}
+				dense_tensor_copy_from_host(adata, &node_attrs_ref);
 			}
 			else
 			{
-				memcpy(node_attrs_ref.data, node_attrs_ref_data, sizeof(node_attrs_ref_data));
+				dense_tensor_copy_from_host(node_attrs_ref_data, &node_attrs_ref);
 			}
 		}
 		// neighbor map
@@ -133,6 +142,10 @@ char* test_mlip_atomic_data_from_configuration()
 		delete_mlip_atomic_data(&atomic_data);
 		delete_dense_tensor(&config.positions);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

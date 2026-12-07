@@ -1,6 +1,7 @@
 #include "mlip_embedding.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_mlip_embedding_from_atomic_data()
@@ -9,6 +10,13 @@ char* test_mlip_embedding_from_atomic_data()
 	if (file < 0) {
 		return "'H5Fopen' in test_mlip_embedding_from_atomic_data failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of nodes, i.e., number of atoms
 	ct_long num_nodes;
@@ -24,9 +32,9 @@ char* test_mlip_embedding_from_atomic_data()
 		if (dim[1] != 3) {
 			return "unexpected second dimension of atomic position matrix (expecting 3 Cartesian coordinates)";
 		}
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &config.positions);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &config.positions);
 		// read values from disk
-		if (read_hdf5_dataset(file, "atomic_positions", H5T_NATIVE_DOUBLE, config.positions.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "atomic_positions", &config.positions) < 0) {
 			return "reading atomic positions from disk failed";
 		}
 
@@ -88,9 +96,9 @@ char* test_mlip_embedding_from_atomic_data()
 	// species embedding weight matrix
 	{
 		const ct_long dim[2] = { params.num_channels, params.num_species };
-		allocate_dense_tensor(params.dtype, 2, dim, &model.species_embedding_weight);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) params.dtype, 2, dim, &model.species_embedding_weight);
 		// read species embedding weight matrix from disk
-		if (read_hdf5_dataset(file, "species_embedding_weight", H5T_NATIVE_DOUBLE, model.species_embedding_weight.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "species_embedding_weight", &model.species_embedding_weight) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 	}
@@ -109,9 +117,9 @@ char* test_mlip_embedding_from_atomic_data()
 			return "obtaining dimensions of reference node embedding matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &node_embedding_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &node_embedding_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, "node_embedding", H5T_NATIVE_DOUBLE, node_embedding_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "node_embedding", &node_embedding_ref) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -123,9 +131,9 @@ char* test_mlip_embedding_from_atomic_data()
 			return "obtaining dimensions of reference radial embedding matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &radial_embedding_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &radial_embedding_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, "radial_embedding", H5T_NATIVE_DOUBLE, radial_embedding_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "radial_embedding", &radial_embedding_ref) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -137,9 +145,9 @@ char* test_mlip_embedding_from_atomic_data()
 			return "obtaining dimensions of reference angular embedding matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &angular_embedding_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &angular_embedding_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, "angular_embedding", H5T_NATIVE_DOUBLE, angular_embedding_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "angular_embedding", &angular_embedding_ref) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -164,6 +172,10 @@ char* test_mlip_embedding_from_atomic_data()
 	ct_free(params.z_table);
 	ct_free(config.atomic_numbers);
 	delete_dense_tensor(&config.positions);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	H5Fclose(file);
 

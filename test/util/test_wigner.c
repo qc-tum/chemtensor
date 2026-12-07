@@ -3,6 +3,8 @@
 #include "wigner.h"
 #include "dense_tensor.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
+#include "aligned_memory.h"
 
 
 char* test_wigner_small_d()
@@ -11,6 +13,13 @@ char* test_wigner_small_d()
 	if (file < 0) {
 		return "'H5Fopen' in test_wigner_small_d failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// rotation angle
 	double theta;
@@ -22,9 +31,17 @@ char* test_wigner_small_d()
 	{
 		struct dense_tensor w;
 		const ct_long dim[2] = { j + 1, j + 1 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &w);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &w);
 
+		// compute the entries in host memory (and upload them to GPU memory if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
 		wigner_small_d(j, theta, w.data);
+		#else
+		double* w_data = ct_malloc(dense_tensor_num_elements(&w) * sizeof(double));
+		wigner_small_d(j, theta, w_data);
+		dense_tensor_copy_from_host(w_data, &w);
+		ct_free(w_data);
+		#endif
 
 		// Wigner d-matrices must be orthogonal
 		if (!dense_tensor_is_isometry(&w, 1e-14, false)) {
@@ -33,10 +50,10 @@ char* test_wigner_small_d()
 
 		struct dense_tensor w_ref;
 		{
-			allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &w_ref);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &w_ref);
 			char varname[1024];
 			sprintf(varname, "w%i", j);
-			if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, w_ref.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &w_ref) < 0) {
 				return "reading Wigner \"small\" d-matrix entries from disk failed";
 			}
 		}
@@ -49,6 +66,10 @@ char* test_wigner_small_d()
 		delete_dense_tensor(&w_ref);
 		delete_dense_tensor(&w);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	H5Fclose(file);
 
@@ -63,7 +84,12 @@ char* test_wigner_d()
 		return "'H5Fopen' in test_wigner_d failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// rotation angles
 	double psi;
@@ -83,9 +109,17 @@ char* test_wigner_d()
 	{
 		struct dense_tensor w;
 		const ct_long dim[2] = { j + 1, j + 1 };
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &w);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &w);
 
+		// compute the entries in host memory (and upload them to GPU memory if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
 		wigner_d(j, psi, theta, phi, w.data);
+		#else
+		dcomplex* w_data = ct_malloc(dense_tensor_num_elements(&w) * sizeof(dcomplex));
+		wigner_d(j, psi, theta, phi, w_data);
+		dense_tensor_copy_from_host(w_data, &w);
+		ct_free(w_data);
+		#endif
 
 		// Wigner D-matrices must be unitary
 		if (!dense_tensor_is_isometry(&w, 1e-14, false)) {
@@ -94,10 +128,10 @@ char* test_wigner_d()
 
 		struct dense_tensor w_ref;
 		{
-			allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dim, &w_ref);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dim, &w_ref);
 			char varname[1024];
 			sprintf(varname, "w%i", j);
-			if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, w_ref.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &w_ref) < 0) {
 				return "reading Wigner D-matrix entries from disk failed";
 			}
 		}
@@ -111,7 +145,10 @@ char* test_wigner_d()
 		delete_dense_tensor(&w);
 	}
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -124,6 +161,13 @@ char* test_real_wigner_d()
 	if (file < 0) {
 		return "'H5Fopen' in test_real_wigner_d failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// rotation angles
 	double psi;
@@ -143,9 +187,17 @@ char* test_real_wigner_d()
 	{
 		struct dense_tensor w;
 		const ct_long dim[2] = { j + 1, j + 1 };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &w);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &w);
 
+		// compute the entries in host memory (and upload them to GPU memory if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
 		real_wigner_d(j, psi, theta, phi, w.data);
+		#else
+		double* w_data = ct_malloc(dense_tensor_num_elements(&w) * sizeof(double));
+		real_wigner_d(j, psi, theta, phi, w_data);
+		dense_tensor_copy_from_host(w_data, &w);
+		ct_free(w_data);
+		#endif
 
 		// real-valued Wigner D-matrices must be orthogonal
 		if (!dense_tensor_is_isometry(&w, 1e-14, false)) {
@@ -154,10 +206,10 @@ char* test_real_wigner_d()
 
 		struct dense_tensor w_ref;
 		{
-			allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &w_ref);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &w_ref);
 			char varname[1024];
 			sprintf(varname, "w%i", j);
-			if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, w_ref.data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, &w_ref) < 0) {
 				return "reading real-valued Wigner D-matrix entries from disk failed";
 			}
 		}
@@ -170,6 +222,10 @@ char* test_real_wigner_d()
 		delete_dense_tensor(&w_ref);
 		delete_dense_tensor(&w);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	H5Fclose(file);
 

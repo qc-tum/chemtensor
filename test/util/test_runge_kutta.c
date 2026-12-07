@@ -3,6 +3,7 @@
 #include "runge_kutta.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -39,16 +40,21 @@ static void ode_func(const double t, const struct block_sparse_tensor* restrict 
 	delete_block_sparse_tensor(&s);
 	// square and scale entries of 'k'
 	const double scaling = sin(M_PI * (0.25 + 5*t));
-	// for each block in 'k'...
-	for (ct_long i = 0; i < k.nblocks; i++)
-	{
-		struct dense_tensor* block = k.block_list[i];
-		dcomplex* data = block->data;
-		const ct_long nelem = dense_tensor_num_elements(block);
-		for (ct_long j = 0; j < nelem; j++) {
-			data[j] = scaling * (data[j] * data[j]);
-		}
+	// entries of 'k' in host memory (downloaded and uploaded again if GPU support is enabled);
+	// processing the whole contiguous data array, since the zero padding entries between blocks remain zero
+	#ifndef CT_ENABLE_GPU
+	dcomplex* kdata = k.data;
+	#else
+	dcomplex* kdata = ct_malloc(k.nelem * sizeof(dcomplex));
+	block_sparse_tensor_copy_to_host(&k, kdata);
+	#endif
+	for (ct_long j = 0; j < k.nelem; j++) {
+		kdata[j] = scaling * (kdata[j] * kdata[j]);
 	}
+	#ifdef CT_ENABLE_GPU
+	block_sparse_tensor_copy_from_host(kdata, &k);
+	ct_free(kdata);
+	#endif
 
 	block_sparse_tensor_scalar_multiply_add(numeric_one(k.dtype), &k, ret);
 
@@ -63,7 +69,12 @@ char* test_runge_kutta_4_block_sparse()
 		return "'H5Fopen' in test_runge_kutta_4_block_sparse failed";
 	}
 
-	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	const int ndim = 3;
 	const ct_long dims[3] = { 14, 13, 17 };
@@ -92,13 +103,13 @@ char* test_runge_kutta_4_block_sparse()
 	{
 		// read dense tensors from disk
 		struct dense_tensor y0_dns;
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, ndim, dims, &y0_dns);
-		if (read_hdf5_dataset(file, "y0", hdf5_dcomplex_id, y0_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim, dims, &y0_dns);
+		if (read_hdf5_dense_tensor_data(file, "y0", &y0_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 		struct dense_tensor y1_ref_dns;
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, ndim, dims, &y1_ref_dns);
-		if (read_hdf5_dataset(file, "y1", hdf5_dcomplex_id, y1_ref_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, ndim, dims, &y1_ref_dns);
+		if (read_hdf5_dense_tensor_data(file, "y1", &y1_ref_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -119,8 +130,8 @@ char* test_runge_kutta_4_block_sparse()
 
 		// read dense tensor from disk
 		struct dense_tensor lintensor_dns;
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 4, dims_lin, &lintensor_dns);
-		if (read_hdf5_dataset(file, "lintensor", hdf5_dcomplex_id, lintensor_dns.data) < 0) {
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 4, dims_lin, &lintensor_dns);
+		if (read_hdf5_dense_tensor_data(file, "lintensor", &lintensor_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -141,10 +152,10 @@ char* test_runge_kutta_4_block_sparse()
 
 		// read dense tensor from disk
 		struct dense_tensor nonlintensor_dns;
-		allocate_dense_tensor(CT_DOUBLE_COMPLEX, 2, dims_nonlin, &nonlintensor_dns);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, dims_nonlin, &nonlintensor_dns);
 		char varname[1024];
 		sprintf(varname, "nonlintensor%i", i);
-		if (read_hdf5_dataset(file, varname, hdf5_dcomplex_id, nonlintensor_dns.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, varname, &nonlintensor_dns) < 0) {
 			return "reading tensor entries from disk failed";
 		}
 
@@ -215,7 +226,10 @@ char* test_runge_kutta_4_block_sparse()
 	ct_free(qnums);
 	ct_free(axis_dir);
 
-	H5Tclose(hdf5_dcomplex_id);
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;

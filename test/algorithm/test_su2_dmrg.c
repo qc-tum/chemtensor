@@ -12,6 +12,13 @@
 
 char* test_su2_dmrg_singlesite()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const int nsites = 7;
 
@@ -28,7 +35,7 @@ char* test_su2_dmrg_singlesite()
 	// MPO representation of Hamiltonian
 	struct su2_mpo hamiltonian;
 	const double J = 1.3;
-	construct_heisenberg_1d_su2_mpo(nsites, J, &hamiltonian);
+	construct_heisenberg_1d_su2_mpo(CT_GPU_CTX_ARG(ctx) nsites, J, &hamiltonian);
 
 	// initial state vector as an SU(2) symmetric MPS
 	struct su2_mps psi;
@@ -37,7 +44,7 @@ char* test_su2_dmrg_singlesite()
 		const qnumber max_bond_irrep = 5;
 		const ct_long max_bond_dim_degen = 27;
 
-		construct_random_su2_mps(CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
+		construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
 		// rescale tensors such that overall state norm is around 1
 		for (int l = 0; l < nsites; l++)
 		{
@@ -80,7 +87,7 @@ char* test_su2_dmrg_singlesite()
 	{
 		// use a standard (instead of SU(2) symmetric) MPO since conversion to matrix form would take too long
 		struct mpo_assembly assembly;
-		construct_heisenberg_xxz_1d_mpo_assembly(nsites, J, 1.0, 0.0, &assembly);
+		construct_heisenberg_xxz_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, J, 1.0, 0.0, &assembly);
 		struct mpo hamiltonian_mpo;
 		mpo_from_assembly(&assembly, &hamiltonian_mpo);
 		delete_mpo_assembly(&assembly);
@@ -102,7 +109,15 @@ char* test_su2_dmrg_singlesite()
 	if (dense_tensor_eigvalsh(&hamiltonian_mat, &lambda_ref) < 0) {
 		return "'dense_tensor_eigvalsh' failed internally";
 	}
+	// lowest eigenvalue (only download the first entry if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
 	const double en_ref = ((double*)lambda_ref.data)[0];
+	#else
+	double en_ref;
+	if (mojo_gpu_tensor_download(lambda_ref.ctx, lambda_ref.data, sizeof(double), &en_ref) < 0) {
+		return "downloading reference ground state energy from GPU failed";
+	}
+	#endif
 	delete_dense_tensor(&lambda_ref);
 
 	delete_dense_tensor(&hamiltonian_mat);
@@ -116,12 +131,23 @@ char* test_su2_dmrg_singlesite()
 	delete_su2_mps(&psi);
 	delete_su2_mpo(&hamiltonian);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_dmrg_twosite()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const int nsites = 7;
 
@@ -138,7 +164,7 @@ char* test_su2_dmrg_twosite()
 	// MPO representation of Hamiltonian
 	struct su2_mpo hamiltonian;
 	const double J = 1.1;
-	construct_heisenberg_1d_su2_mpo(nsites, J, &hamiltonian);
+	construct_heisenberg_1d_su2_mpo(CT_GPU_CTX_ARG(ctx) nsites, J, &hamiltonian);
 
 	// initial state vector as an SU(2) symmetric MPS
 	struct su2_mps psi;
@@ -147,7 +173,7 @@ char* test_su2_dmrg_twosite()
 		const qnumber max_bond_irrep = 5;
 		const ct_long max_bond_dim_degen = 23;
 
-		construct_random_su2_mps(CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
+		construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
 		// rescale tensors such that overall state norm is around 1
 		for (int l = 0; l < nsites; l++)
 		{
@@ -192,7 +218,7 @@ char* test_su2_dmrg_twosite()
 	{
 		// use a standard (instead of SU(2) symmetric) MPO since conversion to matrix form would take too long
 		struct mpo_assembly assembly;
-		construct_heisenberg_xxz_1d_mpo_assembly(nsites, J, 1.0, 0.0, &assembly);
+		construct_heisenberg_xxz_1d_mpo_assembly(CT_GPU_CTX_ARG(ctx) nsites, J, 1.0, 0.0, &assembly);
 		struct mpo hamiltonian_mpo;
 		mpo_from_assembly(&assembly, &hamiltonian_mpo);
 		delete_mpo_assembly(&assembly);
@@ -214,7 +240,15 @@ char* test_su2_dmrg_twosite()
 	if (dense_tensor_eigvalsh(&hamiltonian_mat, &lambda_ref) < 0) {
 		return "'dense_tensor_eigvalsh' failed internally";
 	}
+	// lowest eigenvalue (only download the first entry if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
 	const double en_ref = ((double*)lambda_ref.data)[0];
+	#else
+	double en_ref;
+	if (mojo_gpu_tensor_download(lambda_ref.ctx, lambda_ref.data, sizeof(double), &en_ref) < 0) {
+		return "downloading reference ground state energy from GPU failed";
+	}
+	#endif
 	delete_dense_tensor(&lambda_ref);
 
 	delete_dense_tensor(&hamiltonian_mat);
@@ -227,6 +261,10 @@ char* test_su2_dmrg_twosite()
 	delete_su2_dmrg_twosite_info(&info);
 	delete_su2_mps(&psi);
 	delete_su2_mpo(&hamiltonian);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

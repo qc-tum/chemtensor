@@ -33,14 +33,33 @@ int split_su2_matrix_svd(const struct su2_tensor* restrict a,
 	struct index_list retained;
 	if (s.dtype == CT_DOUBLE_REAL)
 	{
-		retained_bond_indices_multiplicities(s.data, multiplicities, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
+		// singular values in host memory (downloaded from GPU memory if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
+		const double* sigma = s.data;
+		#else
+		double* sigma = ct_malloc(s.dim[0] * sizeof(double));
+		dense_tensor_copy_to_host(&s, sigma);
+		#endif
+
+		retained_bond_indices_multiplicities(sigma, multiplicities, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
+
+		#ifdef CT_ENABLE_GPU
+		ct_free(sigma);
+		#endif
 	}
 	else
 	{
 		assert(s.dtype == CT_SINGLE_REAL);
 
-		// temporarily convert singular values to double format
+		// singular values in host memory (downloaded from GPU memory if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
 		const float* sdata = s.data;
+		#else
+		float* sdata = ct_malloc(s.dim[0] * sizeof(float));
+		dense_tensor_copy_to_host(&s, sdata);
+		#endif
+
+		// temporarily convert singular values to double format
 		double* sigma = ct_malloc(s.dim[0] * sizeof(double));
 		for (ct_long i = 0; i < s.dim[0]; i++) {
 			sigma[i] = (double)sdata[i];
@@ -49,6 +68,9 @@ int split_su2_matrix_svd(const struct su2_tensor* restrict a,
 		retained_bond_indices_multiplicities(sigma, multiplicities, s.dim[0], tol, relative_thresh, max_vdim, &retained, info);
 
 		ct_free(sigma);
+		#ifdef CT_ENABLE_GPU
+		ct_free(sdata);
+		#endif
 	}
 
 	ct_free(multiplicities);
@@ -69,7 +91,7 @@ int split_su2_matrix_svd(const struct su2_tensor* restrict a,
 
 		// dummy singular value vector with a single entry 0
 		const ct_long sdim[1] = { 1 };
-		allocate_zero_dense_tensor(s.dtype, 1, sdim, &s_ret);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(s.ctx) s.dtype, 1, sdim, &s_ret);
 	}
 	delete_dense_tensor(&s);
 

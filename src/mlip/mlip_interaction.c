@@ -1,8 +1,11 @@
 /// \file mlip_interaction.c
 /// \brief Machine learning interaction potentials interaction (neighbor summation) layer, based on the MACE architecture.
 
+#include <string.h>
 #include "mlip_interaction.h"
 #include "fully_connected_net.h"
+#include "aligned_memory.h"
+#include "logging.h"
 
 
 //________________________________________________________________________________________________________________________
@@ -47,9 +50,15 @@ void mlip_interaction_first_layer(const struct mlip_embedding* embedding, const 
 	// where i, j are neighboring node indices (atoms), k the channel index, and (l, m) spherical harmonics indices
 	struct dense_tensor phi_sum;
 	const ct_long dim_phi_sum[2] = { num_nodes, num_channels * embedding->angular.dim[1] };
+	assert(h.ndim == 2 && h.dim[0] == num_nodes && h.dim[1] == num_channels);
+	assert(r.dim[1] == dim_l * num_channels);
+
+	#ifndef CT_ENABLE_GPU
+
 	allocate_zero_dense_tensor(embedding->node.dtype, 2, dim_phi_sum, &phi_sum);
 	// use 'int' type for index calculations
 	const int sph_dim = (int)embedding->angular.dim[1];
+
 	if (phi_sum.dtype == CT_SINGLE_REAL)
 	{
 		const float* hdata = h.data;
@@ -83,8 +92,6 @@ void mlip_interaction_first_layer(const struct mlip_embedding* embedding, const 
 			}
 		}
 
-		const float inv_avg_num_neighbors = 1.f / *((float*)model->params.avg_num_neighbors);
-		rscale_dense_tensor(&inv_avg_num_neighbors, &phi_sum);
 	}
 	else
 	{
@@ -119,6 +126,61 @@ void mlip_interaction_first_layer(const struct mlip_embedding* embedding, const 
 			}
 		}
 
+	}
+
+	#else
+
+	// the GPU kernel overwrites all entries of 'phi_sum'
+	allocate_dense_tensor(embedding->node.ctx, embedding->node.dtype, 2, dim_phi_sum, &phi_sum);
+	{
+		// incoming edges of each node in compressed sparse row format, listed in the order of the edges
+		// (such that the contributions are accumulated in the same order as on the CPU)
+		ct_long* node_offsets = ct_calloc(num_nodes + 1, sizeof(ct_long));
+		for (int e = 0; e < num_edges; e++)
+		{
+			const int j = embedding->edge_indices[2 * e + 1];
+			assert(0 <= j && j < num_nodes);
+			node_offsets[j + 1]++;
+		}
+		for (int j = 0; j < num_nodes; j++) {
+			node_offsets[j + 1] += node_offsets[j];
+		}
+		ct_long* edge_ids     = ct_malloc(num_edges * sizeof(ct_long));
+		ct_long* edge_sources = ct_malloc(num_edges * sizeof(ct_long));
+		ct_long* next_entry   = ct_malloc(num_nodes * sizeof(ct_long));
+		memcpy(next_entry, node_offsets, num_nodes * sizeof(ct_long));
+		for (int e = 0; e < num_edges; e++)
+		{
+			const int i = embedding->edge_indices[2 * e];
+			const int j = embedding->edge_indices[2 * e + 1];
+			assert(0 <= i && i < num_nodes);
+			const ct_long p = next_entry[j]++;
+			edge_ids[p]     = e;
+			edge_sources[p] = i;
+		}
+
+		const int ret = mojo_gpu_neighbor_sum(phi_sum.ctx, phi_sum.dtype, num_nodes, num_edges, num_channels, dim_l,
+			node_offsets, edge_ids, edge_sources, r.data, embedding->angular.data, h.data, phi_sum.data);
+		if (ret < 0) {
+			logerror("GPU function for the neighbor summation failed, return value: %i\n", ret);
+		}
+
+		ct_free(next_entry);
+		ct_free(edge_sources);
+		ct_free(edge_ids);
+		ct_free(node_offsets);
+	}
+
+	#endif
+
+	// normalize by the average number of neighbors
+	if (phi_sum.dtype == CT_SINGLE_REAL)
+	{
+		const float inv_avg_num_neighbors = 1.f / *((float*)model->params.avg_num_neighbors);
+		rscale_dense_tensor(&inv_avg_num_neighbors, &phi_sum);
+	}
+	else
+	{
 		const double inv_avg_num_neighbors = 1.0 / *((double*)model->params.avg_num_neighbors);
 		rscale_dense_tensor(&inv_avg_num_neighbors, &phi_sum);
 	}

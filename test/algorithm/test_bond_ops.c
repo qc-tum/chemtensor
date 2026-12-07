@@ -7,17 +7,17 @@
 
 char* test_split_block_sparse_matrix_svd()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_split_block_sparse_matrix_svd.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_split_block_sparse_matrix_svd failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_split_block_sparse_matrix_svd.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_split_block_sparse_matrix_svd failed";
-	}
 
 	const ct_long dim[2] = { 181, 191 };
 	const ct_long max_vdim = 200;
@@ -128,11 +128,11 @@ char* test_split_block_sparse_matrix_svd()
 	}
 	delete_dense_tensor(&a_dns);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }

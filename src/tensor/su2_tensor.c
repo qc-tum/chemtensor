@@ -7,15 +7,22 @@
 #include "su2_recoupling.h"
 #include "su2_graph.h"
 #include "su2_util.h"
+#ifdef CT_ENABLE_GPU
+#include "gpu_linalg.h"
+#endif
 #include "aligned_memory.h"
+#include "logging.h"
 
 
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Allocate an "empty" SU(2) symmetric tensor, without the charge sectors and dense "degeneracy" tensors.
 ///
-void allocate_empty_su2_tensor(const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t)
+void allocate_empty_su2_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t)
 {
+	#ifdef CT_ENABLE_GPU
+	t->ctx = ctx;
+	#endif
 	t->dtype = dtype;
 
 	assert(ndim_logical   >= 1);
@@ -47,9 +54,9 @@ void allocate_empty_su2_tensor(const enum numeric_type dtype, const int ndim_log
 ///
 /// \brief Allocate memory for an SU(2) symmetric tensor, including the dense "degeneracy" tensors, and enumerate all possible charge sectors.
 ///
-void allocate_su2_tensor(const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t)
+void allocate_su2_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t)
 {
-	allocate_empty_su2_tensor(dtype, ndim_logical, ndim_auxiliary, tree, outer_irreps, dim_degen, t);
+	allocate_empty_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, ndim_logical, ndim_auxiliary, tree, outer_irreps, dim_degen, t);
 
 	su2_fuse_split_tree_enumerate_charge_sectors(&t->tree, t->outer_irreps, &t->charge_sectors);
 
@@ -67,7 +74,7 @@ void allocate_su2_tensor(const enum numeric_type dtype, const int ndim_logical, 
 			dim_d[i] = t->dim_degen[i][j];
 		}
 		t->degensors[c] = ct_calloc(1, sizeof(struct dense_tensor));
-		allocate_zero_dense_tensor(t->dtype, t->ndim_logical, dim_d, t->degensors[c]);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical, dim_d, t->degensors[c]);
 		ct_free(dim_d);
 	}
 }
@@ -79,7 +86,7 @@ void allocate_su2_tensor(const enum numeric_type dtype, const int ndim_logical, 
 ///
 void allocate_su2_tensor_like(const struct su2_tensor* restrict s, struct su2_tensor* restrict t)
 {
-	allocate_su2_tensor(s->dtype, s->ndim_logical, s->ndim_auxiliary, &s->tree, s->outer_irreps, (const ct_long**)s->dim_degen, t);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim_logical, s->ndim_auxiliary, &s->tree, s->outer_irreps, (const ct_long**)s->dim_degen, t);
 }
 
 
@@ -123,7 +130,7 @@ void delete_su2_tensor(struct su2_tensor* t)
 ///
 void copy_su2_tensor(const struct su2_tensor* src, struct su2_tensor* dst)
 {
-	allocate_empty_su2_tensor(src->dtype, src->ndim_logical, src->ndim_auxiliary, &src->tree, src->outer_irreps, (const ct_long**)src->dim_degen, dst);
+	allocate_empty_su2_tensor(CT_GPU_CTX_ARG(src->ctx) src->dtype, src->ndim_logical, src->ndim_auxiliary, &src->tree, src->outer_irreps, (const ct_long**)src->dim_degen, dst);
 
 	copy_charge_sectors(&src->charge_sectors, &dst->charge_sectors);
 
@@ -303,7 +310,10 @@ double su2_tensor_norm2(const struct su2_tensor* t)
 	double nrm = 0;
 
 	const int ndim = t->charge_sectors.ndim;
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic) reduction(+: nrm)
+	#endif
 	for (ct_long c = 0; c < t->charge_sectors.nsec; c++)
 	{
 		// current 'j' quantum numbers
@@ -414,7 +424,10 @@ void su2_tensor_delete_charge_sectors_by_indices(struct su2_tensor* t, const ct_
 ///
 void scale_su2_tensor(const void* alpha, struct su2_tensor* t)
 {
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < t->charge_sectors.nsec; c++)
 	{
 		scale_dense_tensor(alpha, t->degensors[c]);
@@ -430,7 +443,10 @@ void scale_su2_tensor(const void* alpha, struct su2_tensor* t)
 ///
 void rscale_su2_tensor(const void* alpha, struct su2_tensor* t)
 {
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < t->charge_sectors.nsec; c++)
 	{
 		rscale_dense_tensor(alpha, t->degensors[c]);
@@ -451,7 +467,10 @@ void conjugate_su2_tensor(struct su2_tensor* t)
 		return;
 	}
 
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < t->charge_sectors.nsec; c++)
 	{
 		conjugate_dense_tensor(t->degensors[c]);
@@ -481,7 +500,10 @@ void su2_tensor_swap_tree_axes(struct su2_tensor* t, const int i_ax_0, const int
 	// enumeration of charge sectors is not affected by swap
 	const void* neg_one = numeric_neg_one(numeric_real_type(t->dtype));
 	const int ndim = t->charge_sectors.ndim;
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < t->charge_sectors.nsec; c++)
 	{
 		// current 'j' quantum numbers
@@ -673,6 +695,9 @@ void su2_tensor_transpose(const int* perm, const struct su2_tensor* restrict t, 
 		return;
 	}
 
+	#ifdef CT_ENABLE_GPU
+	r->ctx = t->ctx;
+	#endif
 	r->dtype = t->dtype;
 	r->ndim_logical   = t->ndim_logical;
 	r->ndim_auxiliary = t->ndim_auxiliary;
@@ -812,7 +837,7 @@ void su2_tensor_fmove(const struct su2_tensor* restrict t, const int i_ax, struc
 	}
 
 	// create new (empty) tensor
-	allocate_empty_su2_tensor(t->dtype, t->ndim_logical, t->ndim_auxiliary, &tree, t->outer_irreps, (const ct_long**)t->dim_degen, r);
+	allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical, t->ndim_auxiliary, &tree, t->outer_irreps, (const ct_long**)t->dim_degen, r);
 
 	const int ndim_r = su2_tensor_ndim(r);
 
@@ -825,7 +850,10 @@ void su2_tensor_fmove(const struct su2_tensor* restrict t, const int i_ax, struc
 
 	delete_su2_fuse_split_tree(&tree);
 
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long cr = 0; cr < r->charge_sectors.nsec; cr++)
 	{
 		// 'j' quantum numbers of current sector
@@ -964,7 +992,10 @@ void su2_tensor_reverse_axis_simple(struct su2_tensor* t, const int i_ax)
 	// reversal does not influence enumeration of charge sectors
 
 	// scale degeneracy tensors
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < t->charge_sectors.nsec; c++)
 	{
 		// current 'j' quantum numbers
@@ -1119,7 +1150,7 @@ void su2_tensor_fuse_axes(const struct su2_tensor* restrict t, const int i_ax_0,
 		}
 		dim_degen_r[i_ax_0] = dim_degen_fused;
 
-		allocate_empty_su2_tensor(t->dtype, t->ndim_logical - 1, t->ndim_auxiliary, &tree_r, outer_irreps_r, dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical - 1, t->ndim_auxiliary, &tree_r, outer_irreps_r, dim_degen_r, r);
 
 		ct_free(dim_degen_r);
 
@@ -1206,7 +1237,7 @@ void su2_tensor_fuse_axes(const struct su2_tensor* restrict t, const int i_ax_0,
 				dim_d[i] = r->dim_degen[i][j];
 			}
 			r->degensors[cr] = ct_calloc(1, sizeof(struct dense_tensor));
-			allocate_zero_dense_tensor(r->dtype, r->ndim_logical, dim_d, r->degensors[cr]);
+			allocate_zero_dense_tensor(CT_GPU_CTX_ARG(r->ctx) r->dtype, r->ndim_logical, dim_d, r->degensors[cr]);
 			ct_free(dim_d);
 		}
 		struct dense_tensor* dr = r->degensors[cr];
@@ -1221,6 +1252,7 @@ void su2_tensor_fuse_axes(const struct su2_tensor* restrict t, const int i_ax_0,
 		const ct_long offset_r = offset*tdd_r;
 		const ct_long stride_t = integer_product(dt_perm.dim + i_ax_0, dt_perm.ndim - i_ax_0) * dtype_size;
 		const ct_long stride_r = dr->dim[i_ax_0] * tdd_r;
+		#ifndef CT_ENABLE_GPU
 		for (ct_long i = 0; i < n; i++)
 		{
 			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
@@ -1228,6 +1260,16 @@ void su2_tensor_fuse_axes(const struct su2_tensor* restrict t, const int i_ax_0,
 			       (int8_t*)dt_perm.data + i*stride_t,
 			       stride_t);
 		}
+		#else
+		// copy 'n' rows of 'stride_t' bytes (strides and offsets of the GPU function in units of entries)
+		{
+			const int ret = mojo_gpu_copy_2d(r->ctx, r->dtype, n, stride_t / dtype_size,
+				dt_perm.data, 0, stride_t / dtype_size, dr->data, offset_r / dtype_size, stride_r / dtype_size);
+			if (ret < 0) {
+				logerror("GPU function for copying degeneracy tensor entries failed, return value: %i\n", ret);
+			}
+		}
+		#endif
 
 		if (!perm_is_identity) {
 			delete_dense_tensor(&dt_perm);
@@ -1390,7 +1432,7 @@ void su2_tensor_fuse_axes_add_auxiliary(const struct su2_tensor* restrict t, con
 		}
 		dim_degen_r[i_ax_0] = dim_degen_fused;
 
-		allocate_empty_su2_tensor(t->dtype, t->ndim_logical - 1, t->ndim_auxiliary + 1, &tree_r, outer_irreps_r, dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical - 1, t->ndim_auxiliary + 1, &tree_r, outer_irreps_r, dim_degen_r, r);
 
 		ct_free(dim_degen_r);
 
@@ -1477,7 +1519,7 @@ void su2_tensor_fuse_axes_add_auxiliary(const struct su2_tensor* restrict t, con
 				dim_d[i] = r->dim_degen[i][j];
 			}
 			r->degensors[cr] = ct_calloc(1, sizeof(struct dense_tensor));
-			allocate_zero_dense_tensor(r->dtype, r->ndim_logical, dim_d, r->degensors[cr]);
+			allocate_zero_dense_tensor(CT_GPU_CTX_ARG(r->ctx) r->dtype, r->ndim_logical, dim_d, r->degensors[cr]);
 			ct_free(dim_d);
 		}
 		struct dense_tensor* dr = r->degensors[cr];
@@ -1492,6 +1534,7 @@ void su2_tensor_fuse_axes_add_auxiliary(const struct su2_tensor* restrict t, con
 		const ct_long offset_r = offset*tdd_r;
 		const ct_long stride_t = integer_product(dt_perm.dim + i_ax_0, dt_perm.ndim - i_ax_0) * dtype_size;
 		const ct_long stride_r = dr->dim[i_ax_0] * tdd_r;
+		#ifndef CT_ENABLE_GPU
 		for (ct_long i = 0; i < n; i++)
 		{
 			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
@@ -1499,6 +1542,16 @@ void su2_tensor_fuse_axes_add_auxiliary(const struct su2_tensor* restrict t, con
 			       (int8_t*)dt_perm.data + i*stride_t,
 			       stride_t);
 		}
+		#else
+		// copy 'n' rows of 'stride_t' bytes (strides and offsets of the GPU function in units of entries)
+		{
+			const int ret = mojo_gpu_copy_2d(r->ctx, r->dtype, n, stride_t / dtype_size,
+				dt_perm.data, 0, stride_t / dtype_size, dr->data, offset_r / dtype_size, stride_r / dtype_size);
+			if (ret < 0) {
+				logerror("GPU function for copying degeneracy tensor entries failed, return value: %i\n", ret);
+			}
+		}
+		#endif
 
 		if (!perm_is_identity) {
 			delete_dense_tensor(&dt_perm);
@@ -1655,7 +1708,7 @@ void su2_tensor_split_axis(const struct su2_tensor* restrict t, const int i_ax_s
 		dim_degen_r[i_ax_split] = dim_degen[0];
 		dim_degen_r[i_ax_add]   = dim_degen[1];
 
-		allocate_empty_su2_tensor(t->dtype, t->ndim_logical + 1, t->ndim_auxiliary, &tree_r, outer_irreps_r, dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical + 1, t->ndim_auxiliary, &tree_r, outer_irreps_r, dim_degen_r, r);
 
 		ct_free(dim_degen_r);
 		ct_free(outer_irreps_r);
@@ -1735,7 +1788,7 @@ void su2_tensor_split_axis(const struct su2_tensor* restrict t, const int i_ax_s
 				assert(r->dim_degen[i][j] > 0);
 				dim_d[perm[i]] = r->dim_degen[i][j];
 			}
-			allocate_zero_dense_tensor(r->dtype, r->ndim_logical, dim_d, &dr_perm);
+			allocate_zero_dense_tensor(CT_GPU_CTX_ARG(r->ctx) r->dtype, r->ndim_logical, dim_d, &dr_perm);
 			ct_free(dim_d);
 		}
 
@@ -1747,6 +1800,7 @@ void su2_tensor_split_axis(const struct su2_tensor* restrict t, const int i_ax_s
 		const ct_long offset_t = offset*tdd_t;
 		const ct_long stride_t = dt->dim[i_ax_split] * tdd_t;
 		const ct_long stride_r = integer_product(dr_perm.dim + i_ax_split, dr_perm.ndim - i_ax_split) * dtype_size;
+		#ifndef CT_ENABLE_GPU
 		for (ct_long i = 0; i < n; i++)
 		{
 			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
@@ -1754,6 +1808,16 @@ void su2_tensor_split_axis(const struct su2_tensor* restrict t, const int i_ax_s
 			       (int8_t*)dt->data + (i*stride_t + offset_t),
 			       stride_r);
 		}
+		#else
+		// copy 'n' rows of 'stride_r' bytes (strides and offsets of the GPU function in units of entries)
+		{
+			const int ret = mojo_gpu_copy_2d(r->ctx, r->dtype, n, stride_r / dtype_size,
+				dt->data, offset_t / dtype_size, stride_t / dtype_size, dr_perm.data, 0, stride_r / dtype_size);
+			if (ret < 0) {
+				logerror("GPU function for copying degeneracy tensor entries failed, return value: %i\n", ret);
+			}
+		}
+		#endif
 
 		r->degensors[cr] = ct_malloc(sizeof(struct dense_tensor));
 		if (perm_is_identity)
@@ -1907,7 +1971,7 @@ void su2_tensor_split_axis_remove_auxiliary(const struct su2_tensor* restrict t,
 		dim_degen_r[i_ax_split] = dim_degen[0];
 		dim_degen_r[i_ax_add]   = dim_degen[1];
 
-		allocate_empty_su2_tensor(t->dtype, t->ndim_logical + 1, t->ndim_auxiliary - 1, &tree_r, outer_irreps_r, dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical + 1, t->ndim_auxiliary - 1, &tree_r, outer_irreps_r, dim_degen_r, r);
 
 		ct_free(dim_degen_r);
 		ct_free(outer_irreps_r);
@@ -1985,7 +2049,7 @@ void su2_tensor_split_axis_remove_auxiliary(const struct su2_tensor* restrict t,
 				assert(r->dim_degen[i][j] > 0);
 				dim_d[perm[i]] = r->dim_degen[i][j];
 			}
-			allocate_zero_dense_tensor(r->dtype, r->ndim_logical, dim_d, &dr_perm);
+			allocate_zero_dense_tensor(CT_GPU_CTX_ARG(r->ctx) r->dtype, r->ndim_logical, dim_d, &dr_perm);
 			ct_free(dim_d);
 		}
 
@@ -1997,6 +2061,7 @@ void su2_tensor_split_axis_remove_auxiliary(const struct su2_tensor* restrict t,
 		const ct_long offset_t = offset*tdd_t;
 		const ct_long stride_t = dt->dim[i_ax_split] * tdd_t;
 		const ct_long stride_r = integer_product(dr_perm.dim + i_ax_split, dr_perm.ndim - i_ax_split) * dtype_size;
+		#ifndef CT_ENABLE_GPU
 		for (ct_long i = 0; i < n; i++)
 		{
 			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
@@ -2004,6 +2069,16 @@ void su2_tensor_split_axis_remove_auxiliary(const struct su2_tensor* restrict t,
 			       (int8_t*)dt->data + (i*stride_t + offset_t),
 			       stride_r);
 		}
+		#else
+		// copy 'n' rows of 'stride_r' bytes (strides and offsets of the GPU function in units of entries)
+		{
+			const int ret = mojo_gpu_copy_2d(r->ctx, r->dtype, n, stride_r / dtype_size,
+				dt->data, offset_t / dtype_size, stride_t / dtype_size, dr_perm.data, 0, stride_r / dtype_size);
+			if (ret < 0) {
+				logerror("GPU function for copying degeneracy tensor entries failed, return value: %i\n", ret);
+			}
+		}
+		#endif
 
 		r->degensors[cr] = ct_malloc(sizeof(struct dense_tensor));
 		if (perm_is_identity)
@@ -2122,7 +2197,7 @@ void su2_tensor_slice(const struct su2_tensor* restrict t, const int i_ax, const
 		}
 		dim_degen_r[i_ax] = dim_degen_r_i_ax;
 
-		allocate_empty_su2_tensor(t->dtype, t->ndim_logical, t->ndim_auxiliary, &t->tree, outer_irreps_r, (const ct_long**)dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical, t->ndim_auxiliary, &t->tree, outer_irreps_r, (const ct_long**)dim_degen_r, r);
 
 		ct_free(dim_degen_r);
 		ct_free(outer_irreps_r);
@@ -2135,7 +2210,10 @@ void su2_tensor_slice(const struct su2_tensor* restrict t, const int i_ax, const
 		r->degensors = ct_calloc(r->charge_sectors.nsec, sizeof(struct dense_tensor*));
 	}
 
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long cr = 0; cr < r->charge_sectors.nsec; cr++)
 	{
 		// current 'j' quantum numbers
@@ -2270,7 +2348,7 @@ void su2_tensor_slice_scale(const struct su2_tensor* restrict t, const int i_ax,
 		}
 		dim_degen_r[i_ax] = dim_degen_r_i_ax;
 
-		allocate_empty_su2_tensor(t->dtype, t->ndim_logical, t->ndim_auxiliary, &t->tree, outer_irreps_r, (const ct_long**)dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical, t->ndim_auxiliary, &t->tree, outer_irreps_r, (const ct_long**)dim_degen_r, r);
 
 		ct_free(dim_degen_r);
 		ct_free(outer_irreps_r);
@@ -2293,17 +2371,27 @@ void su2_tensor_slice_scale(const struct su2_tensor* restrict t, const int i_ax,
 		if (dim_degen_r_i_ax[j] > 0)
 		{
 			const ct_long dim[1] = { dim_degen_r_i_ax[j] };
-			allocate_dense_tensor(s->dtype, 1, dim, &s_sectors[j]);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, 1, dim, &s_sectors[j]);
 
 			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+			#ifndef CT_ENABLE_GPU
 			memcpy(s_sectors[j].data, (int8_t*)s->data + offset * s_dtype_size, dim_degen_r_i_ax[j] * s_dtype_size);
+			#else
+			const int ret = mojo_gpu_tensor_memcpy(s->ctx, s_sectors[j].data, (const mojo_gpu_tensor*)((const int8_t*)s->data + offset * s_dtype_size), dim_degen_r_i_ax[j] * s_dtype_size);
+			if (ret < 0) {
+				logerror("GPU function for copying scaling factors failed, return value: %i\n", ret);
+			}
+			#endif
 
 			offset += dim_degen_r_i_ax[j];
 		}
 	}
 	assert(offset == nind);
 
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long cr = 0; cr < r->charge_sectors.nsec; cr++)
 	{
 		// current 'j' quantum numbers
@@ -2670,7 +2758,7 @@ void su2_tensor_contract_simple(const struct su2_tensor* restrict s, const int* 
 		dim_degen_r[ir] = t->dim_degen[it];
 	}
 
-	allocate_empty_su2_tensor(s->dtype, ndim_logical_r, ndim_auxiliary_r, &tree_r, outer_irreps_r, (const ct_long**)dim_degen_r, r);
+	allocate_empty_su2_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, ndim_logical_r, ndim_auxiliary_r, &tree_r, outer_irreps_r, (const ct_long**)dim_degen_r, r);
 
 	ct_free(dim_degen_r);
 	for (int i = 0; i < ndim_outer_r; i++) {
@@ -3137,7 +3225,7 @@ void su2_tensor_contract_yoga(const struct su2_tensor* restrict s, const int i_a
 	su2_graph_to_fuse_split_tree(&graph_r, &tree_r);
 	delete_su2_graph(&graph_r);
 
-	allocate_empty_su2_tensor(s->dtype, ndim_logical_r, ndim_auxiliary_r, &tree_r, outer_irreps_r, (const ct_long**)dim_degen_r, r);
+	allocate_empty_su2_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, ndim_logical_r, ndim_auxiliary_r, &tree_r, outer_irreps_r, (const ct_long**)dim_degen_r, r);
 	// copy pointers
 	r->charge_sectors = data_simple.charge_sectors;
 	r->degensors      = data_simple.degensors;
@@ -3200,8 +3288,15 @@ void su2_to_dense_tensor(const struct su2_tensor* restrict s, struct dense_tenso
 	}
 
 	// allocate dense tensor
-	allocate_zero_dense_tensor(s->dtype, s->ndim_logical, dim_t, t);
+	allocate_zero_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim_logical, dim_t, t);
 	ct_free(dim_t);
+
+	// entries of 't' in host memory (accumulated in a temporary buffer and uploaded at the end if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
+	void* t_data = t->data;
+	#else
+	void* t_data = ct_calloc(dense_tensor_num_elements(t), sizeof_numeric_type(t->dtype));
+	#endif
 
 	// number of outer dimensions, i.e., number of leaves
 	const int ndim_outer = s->ndim_logical + s->ndim_auxiliary;
@@ -3213,6 +3308,13 @@ void su2_to_dense_tensor(const struct su2_tensor* restrict s, struct dense_tenso
 		const struct dense_tensor* d = s->degensors[c];
 		assert(d->dtype == s->dtype);
 		assert(d->ndim  == s->ndim_logical);
+		// entries of the degeneracy tensor in host memory
+		#ifndef CT_ENABLE_GPU
+		const void* d_data = d->data;
+		#else
+		void* d_data = ct_malloc(dense_tensor_num_elements(d) * sizeof_numeric_type(d->dtype));
+		dense_tensor_copy_to_host(d, d_data);
+		#endif
 
 		// current 'j' quantum numbers
 		const qnumber* jlist = &s->charge_sectors.jlists[c * s->charge_sectors.ndim];
@@ -3255,29 +3357,29 @@ void su2_to_dense_tensor(const struct su2_tensor* restrict s, struct dense_tenso
 				{
 					case CT_SINGLE_REAL:
 					{
-						const float* ddata = d->data;
-						float*       tdata = t->data;
+						const float* ddata = d_data;
+						float*       tdata = t_data;
 						tdata[it] += ((float)cg) * ddata[l];
 						break;
 					}
 					case CT_DOUBLE_REAL:
 					{
-						const double* ddata = d->data;
-						double*       tdata = t->data;
+						const double* ddata = d_data;
+						double*       tdata = t_data;
 						tdata[it] += cg * ddata[l];
 						break;
 					}
 					case CT_SINGLE_COMPLEX:
 					{
-						const scomplex* ddata = d->data;
-						scomplex*       tdata = t->data;
+						const scomplex* ddata = d_data;
+						scomplex*       tdata = t_data;
 						tdata[it] += ((float)cg) * ddata[l];
 						break;
 					}
 					case CT_DOUBLE_COMPLEX:
 					{
-						const dcomplex* ddata = d->data;
-						dcomplex*       tdata = t->data;
+						const dcomplex* ddata = d_data;
+						dcomplex*       tdata = t_data;
 						tdata[it] += cg * ddata[l];
 						break;
 					}
@@ -3295,7 +3397,16 @@ void su2_to_dense_tensor(const struct su2_tensor* restrict s, struct dense_tenso
 
 		ct_free(im_outer);
 		ct_free(dim_m_outer);
+		#ifdef CT_ENABLE_GPU
+		ct_free(d_data);
+		#endif
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// upload the accumulated entries
+	dense_tensor_copy_from_host(t_data, t);
+	ct_free(t_data);
+	#endif
 
 	for (int i = 0; i < s->ndim_logical; i++) {
 		ct_free(sector_offsets[i]);
@@ -3362,7 +3473,7 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 			dim_r[(s->ndim_logical - ndim_mult) + i] = t->dim[i_ax_offset_t + i];
 		}
 
-		allocate_zero_dense_tensor(s->dtype, ndim_r, dim_r, r);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, ndim_r, dim_r, r);
 		ct_free(dim_r);
 	}
 
@@ -3379,6 +3490,9 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 	// flatten all open axes in 't'
 	struct dense_tensor t_eff = {
 		.data  = t->data,
+		#ifdef CT_ENABLE_GPU
+		.ctx   = t->ctx,
+		#endif
 		.dtype = t->dtype,
 		.ndim  = ndim_mult + 1,
 	};
@@ -3401,6 +3515,9 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 	// flatten all open axes in 'r' corresponding to open axes in 't'
 	struct dense_tensor r_eff = {
 		.data  = r->data,
+		#ifdef CT_ENABLE_GPU
+		.ctx   = r->ctx,
+		#endif
 		.dtype = r->dtype,
 		.ndim  = s->ndim_logical - ndim_mult + 1,
 	};
@@ -3409,6 +3526,13 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 		r_eff.dim[i] = r->dim[i];
 	}
 	r_eff.dim[r_eff.ndim - 1] = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? tdt : ldt);
+
+	// entries of 'r' in host memory (accumulated in a temporary buffer and uploaded at the end if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
+	void* r_data = r->data;
+	#else
+	void* r_data = ct_calloc(dense_tensor_num_elements(r), sizeof_numeric_type(r->dtype));
+	#endif
 
 	// number of outer dimensions of 's', i.e., number of leaves
 	const int ndim_outer_s = s->ndim_logical + s->ndim_auxiliary;
@@ -3444,8 +3568,14 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 				dim_cs[i] = (ct_long)dim_m_outer[i];
 			}
 
-			allocate_zero_dense_tensor(s->dtype, s->ndim_logical, dim_cs, &cs);
+			allocate_zero_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim_logical, dim_cs, &cs);
 			ct_free(dim_cs);
+			// entries filled in host memory (in a temporary buffer, which is uploaded afterwards if GPU support is enabled)
+			#ifndef CT_ENABLE_GPU
+			void* cs_data = cs.data;
+			#else
+			void* cs_data = ct_calloc(dense_tensor_num_elements(&cs), sizeof_numeric_type(cs.dtype));
+			#endif
 
 			ct_long* index_cs = ct_malloc(cs.ndim * sizeof(ct_long));
 
@@ -3468,25 +3598,25 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 				{
 					case CT_SINGLE_REAL:
 					{
-						float* data = cs.data;
+						float* data = cs_data;
 						data[is] += (float)cg;
 						break;
 					}
 					case CT_DOUBLE_REAL:
 					{
-						double* data = cs.data;
+						double* data = cs_data;
 						data[is] += cg;
 						break;
 					}
 					case CT_SINGLE_COMPLEX:
 					{
-						scomplex* data = cs.data;
+						scomplex* data = cs_data;
 						data[is] += (scomplex)cg;
 						break;
 					}
 					case CT_DOUBLE_COMPLEX:
 					{
-						dcomplex* data = cs.data;
+						dcomplex* data = cs_data;
 						data[is] += (dcomplex)cg;
 						break;
 					}
@@ -3501,6 +3631,10 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 			ct_free(im_outer);
 			ct_free(index_cs);
 			ct_free(dim_m_outer);
+			#ifdef CT_ENABLE_GPU
+			dense_tensor_copy_from_host(cs_data, &cs);
+			ct_free(cs_data);
+			#endif
 		}
 
 		// charge sectors of logical 'j' quantum numbers remain sorted
@@ -3559,7 +3693,10 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 	}
 	#endif
 
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < charge_sectors_s_logical.nsec; c++)
 	{
 		// current 'j' quantum numbers
@@ -3625,6 +3762,14 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 
 		// add 'br' to output tensor
 		{
+			// entries of 'br' in host memory
+			#ifndef CT_ENABLE_GPU
+			const void* br_host = br.data;
+			#else
+			void* br_host = ct_malloc(dense_tensor_num_elements(&br) * sizeof_numeric_type(br.dtype));
+			dense_tensor_copy_to_host(&br, br_host);
+			#endif
+
 			const int i_ax_offset_s = (axrange_s == TENSOR_AXIS_RANGE_LEADING ? ndim_mult : 0);
 
 			ct_long* offsets_r = ct_malloc((s->ndim_logical - ndim_mult) * sizeof(ct_long));
@@ -3651,8 +3796,8 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 				{
 					case CT_SINGLE_REAL:
 					{
-						const float* br_data = (float*)br.data + k;
-						float* r_eff_data = (float*)r_eff.data + or;
+						const float* br_data = (const float*)br_host + k;
+						float* r_eff_data = (float*)r_data + or;
 						for (ct_long l = 0; l < br_trailing_dim; l++)
 						{
 							#pragma omp atomic
@@ -3662,8 +3807,8 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 					}
 					case CT_DOUBLE_REAL:
 					{
-						const double* br_data = (double*)br.data + k;
-						double* r_eff_data = (double*)r_eff.data + or;
+						const double* br_data = (const double*)br_host + k;
+						double* r_eff_data = (double*)r_data + or;
 						for (ct_long l = 0; l < br_trailing_dim; l++)
 						{
 							#pragma omp atomic
@@ -3673,8 +3818,8 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 					}
 					case CT_SINGLE_COMPLEX:
 					{
-						const scomplex* br_data = (scomplex*)br.data + k;
-						scomplex* r_eff_data = (scomplex*)r_eff.data + or;
+						const scomplex* br_data = (const scomplex*)br_host + k;
+						scomplex* r_eff_data = (scomplex*)r_data + or;
 						for (ct_long l = 0; l < br_trailing_dim; l++)
 						{
 							// "omp atomic" not supported for complex types
@@ -3685,8 +3830,8 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 					}
 					case CT_DOUBLE_COMPLEX:
 					{
-						const dcomplex* br_data = (dcomplex*)br.data + k;
-						dcomplex* r_eff_data = (dcomplex*)r_eff.data + or;
+						const dcomplex* br_data = (const dcomplex*)br_host + k;
+						dcomplex* r_eff_data = (dcomplex*)r_data + or;
 						for (ct_long l = 0; l < br_trailing_dim; l++)
 						{
 							// "omp atomic" not supported for complex types
@@ -3706,10 +3851,19 @@ void su2_dense_tensor_dot(const struct su2_tensor* restrict s, const enum tensor
 			ct_free(index_br);
 			ct_free(index_r);
 			ct_free(offsets_r);
+			#ifdef CT_ENABLE_GPU
+			ct_free(br_host);
+			#endif
 		}
 
 		delete_dense_tensor(&br);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// upload the accumulated entries
+	dense_tensor_copy_from_host(r_data, r);
+	ct_free(r_data);
+	#endif
 
 	ct_free(dcs_list);
 	delete_charge_sectors(&charge_sectors_s_logical);
@@ -3780,7 +3934,7 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 			dim_r[(s->ndim - ndim_mult) + i] = dim_t[i_ax_offset_t + i];
 		}
 
-		allocate_zero_dense_tensor(s->dtype, ndim_r, dim_r, r);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, ndim_r, dim_r, r);
 		ct_free(dim_r);
 	}
 
@@ -3797,6 +3951,9 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 	// flatten all open axes in 's'
 	struct dense_tensor s_eff = {
 		.data  = s->data,
+		#ifdef CT_ENABLE_GPU
+		.ctx   = s->ctx,
+		#endif
 		.dtype = s->dtype,
 		.ndim  = 1 + ndim_mult,
 	};
@@ -3819,6 +3976,9 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 	// flatten all open axes in 'r' corresponding to open axes in 's'
 	struct dense_tensor r_eff = {
 		.data  = r->data,
+		#ifdef CT_ENABLE_GPU
+		.ctx   = r->ctx,
+		#endif
 		.dtype = r->dtype,
 		.ndim  = 1 + t->ndim_logical - ndim_mult,
 	};
@@ -3827,6 +3987,13 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 	for (int i = 0; i < t->ndim_logical - ndim_mult; i++) {
 		r_eff.dim[1 + i] = r->dim[(s->ndim - ndim_mult) + i];
 	}
+
+	// entries of 'r' in host memory (accumulated in a temporary buffer and uploaded at the end if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
+	void* r_data = r->data;
+	#else
+	void* r_data = ct_calloc(dense_tensor_num_elements(r), sizeof_numeric_type(r->dtype));
+	#endif
 
 	// number of outer dimensions of 't', i.e., number of leaves
 	const int ndim_outer_t = t->ndim_logical + t->ndim_auxiliary;
@@ -3862,8 +4029,14 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 				dim_ct[i] = (ct_long)dim_m_outer[i];
 			}
 
-			allocate_zero_dense_tensor(t->dtype, t->ndim_logical, dim_ct, &ct);
+			allocate_zero_dense_tensor(CT_GPU_CTX_ARG(t->ctx) t->dtype, t->ndim_logical, dim_ct, &ct);
 			ct_free(dim_ct);
+			// entries filled in host memory (in a temporary buffer, which is uploaded afterwards if GPU support is enabled)
+			#ifndef CT_ENABLE_GPU
+			void* ct_data = ct.data;
+			#else
+			void* ct_data = ct_calloc(dense_tensor_num_elements(&ct), sizeof_numeric_type(ct.dtype));
+			#endif
 
 			ct_long* index_ct = ct_malloc(ct.ndim * sizeof(ct_long));
 
@@ -3886,25 +4059,25 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 				{
 					case CT_SINGLE_REAL:
 					{
-						float* data = ct.data;
+						float* data = ct_data;
 						data[it] += (float)cg;
 						break;
 					}
 					case CT_DOUBLE_REAL:
 					{
-						double* data = ct.data;
+						double* data = ct_data;
 						data[it] += cg;
 						break;
 					}
 					case CT_SINGLE_COMPLEX:
 					{
-						scomplex* data = ct.data;
+						scomplex* data = ct_data;
 						data[it] += (scomplex)cg;
 						break;
 					}
 					case CT_DOUBLE_COMPLEX:
 					{
-						dcomplex* data = ct.data;
+						dcomplex* data = ct_data;
 						data[it] += (dcomplex)cg;
 						break;
 					}
@@ -3919,6 +4092,10 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 			ct_free(im_outer);
 			ct_free(index_ct);
 			ct_free(dim_m_outer);
+			#ifdef CT_ENABLE_GPU
+			dense_tensor_copy_from_host(ct_data, &ct);
+			ct_free(ct_data);
+			#endif
 		}
 
 		// charge sectors of logical 'j' quantum numbers remain sorted
@@ -3977,7 +4154,10 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 	}
 	#endif
 
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < charge_sectors_t_logical.nsec; c++)
 	{
 		// current 'j' quantum numbers
@@ -4043,6 +4223,14 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 
 		// add 'br' to output tensor
 		{
+			// entries of 'br' in host memory
+			#ifndef CT_ENABLE_GPU
+			const void* br_host = br.data;
+			#else
+			void* br_host = ct_malloc(dense_tensor_num_elements(&br) * sizeof_numeric_type(br.dtype));
+			dense_tensor_copy_to_host(&br, br_host);
+			#endif
+
 			const int i_ax_offset_t = (axrange_t == TENSOR_AXIS_RANGE_LEADING ? ndim_mult : 0);
 
 			// first entry corresponds to flattened open axes of 's'
@@ -4062,8 +4250,8 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 			{
 				case CT_SINGLE_REAL:
 				{
-					const float* br_data = (float*)br.data;
-					float* r_eff_data = (float*)r_eff.data;
+					const float* br_data = (const float*)br_host;
+					float* r_eff_data = (float*)r_data;
 
 					for (ct_long k = 0; k < nelem_br; k++, next_tensor_index(br.ndim, br.dim, index_br))
 					{
@@ -4080,8 +4268,8 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 				}
 				case CT_DOUBLE_REAL:
 				{
-					const double* br_data = (double*)br.data;
-					double* r_eff_data = (double*)r_eff.data;
+					const double* br_data = (const double*)br_host;
+					double* r_eff_data = (double*)r_data;
 
 					for (ct_long k = 0; k < nelem_br; k++, next_tensor_index(br.ndim, br.dim, index_br))
 					{
@@ -4098,8 +4286,8 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 				}
 				case CT_SINGLE_COMPLEX:
 				{
-					const scomplex* br_data = (scomplex*)br.data;
-					scomplex* r_eff_data = (scomplex*)r_eff.data;
+					const scomplex* br_data = (const scomplex*)br_host;
+					scomplex* r_eff_data = (scomplex*)r_data;
 
 					for (ct_long k = 0; k < nelem_br; k++, next_tensor_index(br.ndim, br.dim, index_br))
 					{
@@ -4117,8 +4305,8 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 				}
 				case CT_DOUBLE_COMPLEX:
 				{
-					const dcomplex* br_data = (dcomplex*)br.data;
-					dcomplex* r_eff_data = (dcomplex*)r_eff.data;
+					const dcomplex* br_data = (const dcomplex*)br_host;
+					dcomplex* r_eff_data = (dcomplex*)r_data;
 
 					for (ct_long k = 0; k < nelem_br; k++, next_tensor_index(br.ndim, br.dim, index_br))
 					{
@@ -4144,10 +4332,19 @@ void dense_su2_tensor_dot(const struct dense_tensor* restrict s, const enum tens
 			ct_free(index_br);
 			ct_free(index_r);
 			ct_free(offsets_r);
+			#ifdef CT_ENABLE_GPU
+			ct_free(br_host);
+			#endif
 		}
 
 		delete_dense_tensor(&br);
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// upload the accumulated entries
+	dense_tensor_copy_from_host(r_data, r);
+	ct_free(r_data);
+	#endif
 
 	ct_free(dct_list);
 	delete_charge_sectors(&charge_sectors_t_logical);
@@ -4263,7 +4460,7 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			memcpy(dim_degen_q[1], a->dim_degen[0], (j_max + 1) * sizeof(ct_long));
 		}
 
-		allocate_empty_su2_tensor(a->dtype, 2, 1, &a->tree, outer_irreps_q, (const ct_long**)dim_degen_q, q);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, 1, &a->tree, outer_irreps_q, (const ct_long**)dim_degen_q, q);
 
 		ct_free(dim_degen_q[1]);
 		delete_su2_irreducible_list(&outer_irreps_q[1]);
@@ -4297,7 +4494,7 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			a->dim_degen[1],
 		};
 
-		allocate_empty_su2_tensor(a->dtype, 2, 1, &tree_r, outer_irreps_r, dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, 1, &tree_r, outer_irreps_r, dim_degen_r, r);
 
 		delete_su2_fuse_split_tree(&tree_r);
 
@@ -4311,7 +4508,10 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 
 	// perform QR decompositions of the individual blocks
 	bool failed = false;
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long ca = 0; ca < a->charge_sectors.nsec; ca++)
 	{
 		// 'j' quantum numbers of current sector
@@ -4334,7 +4534,7 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			};
 			assert(q->degensors[cq] == NULL);
 			q->degensors[cq] = ct_calloc(1, sizeof(struct dense_tensor));
-			allocate_dense_tensor(q->dtype, 2, dim_d, q->degensors[cq]);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(q->ctx) q->dtype, 2, dim_d, q->degensors[cq]);
 		}
 
 		// charge sector must also exist in 'r'
@@ -4348,7 +4548,7 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			};
 			assert(r->degensors[cr] == NULL);
 			r->degensors[cr] = ct_calloc(1, sizeof(struct dense_tensor));
-			allocate_dense_tensor(r->dtype, 2, dim_d, r->degensors[cr]);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(r->ctx) r->dtype, 2, dim_d, r->degensors[cr]);
 		}
 
 		// perform QR decomposition of block
@@ -4383,8 +4583,9 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 		};
 		assert(dim_d[0] >= dim_d[1]);
 		q->degensors[c] = ct_calloc(1, sizeof(struct dense_tensor));
-		allocate_zero_dense_tensor(q->dtype, 2, dim_d, q->degensors[c]);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(q->ctx) q->dtype, 2, dim_d, q->degensors[c]);
 		// set diagonal entries to ones
+		#ifndef CT_ENABLE_GPU
 		switch (q->degensors[c]->dtype)
 		{
 			case CT_SINGLE_REAL:
@@ -4429,6 +4630,18 @@ int su2_tensor_qr(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 				assert(false);
 			}
 		}
+		#else
+		// set the diagonal entries in a host buffer and upload it
+		{
+			const size_t q_dtype_size = sizeof_numeric_type(q->dtype);
+			int8_t* q_data = ct_calloc(dim_d[0] * dim_d[1], q_dtype_size);
+			for (ct_long j = 0; j < lmin(dim_d[0], dim_d[1]); j++) {
+				memcpy(q_data + (j*dim_d[1] + j) * q_dtype_size, numeric_one(q->dtype), q_dtype_size);
+			}
+			dense_tensor_copy_from_host(q_data, q->degensors[c]);
+			ct_free(q_data);
+		}
+		#endif
 	}
 
 	// condense charge sector quantum numbers and corresponding degeneracy tensors in 'r'
@@ -4525,7 +4738,7 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			memcpy(dim_degen_q[0], a->dim_degen[1], (j_max + 1) * sizeof(ct_long));
 		}
 
-		allocate_empty_su2_tensor(a->dtype, 2, 1, &a->tree, outer_irreps_q, (const ct_long**)dim_degen_q, q);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, 1, &a->tree, outer_irreps_q, (const ct_long**)dim_degen_q, q);
 
 		ct_free(dim_degen_q[0]);
 		delete_su2_irreducible_list(&outer_irreps_q[0]);
@@ -4559,7 +4772,7 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			q->dim_degen[0],
 		};
 
-		allocate_empty_su2_tensor(a->dtype, 2, 1, &tree_r, outer_irreps_r, dim_degen_r, r);
+		allocate_empty_su2_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, 1, &tree_r, outer_irreps_r, dim_degen_r, r);
 
 		delete_su2_fuse_split_tree(&tree_r);
 
@@ -4573,7 +4786,10 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 
 	// perform RQ decompositions of the individual blocks
 	bool failed = false;
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long ca = 0; ca < a->charge_sectors.nsec; ca++)
 	{
 		// 'j' quantum numbers of current sector
@@ -4596,7 +4812,7 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			};
 			assert(q->degensors[cq] == NULL);
 			q->degensors[cq] = ct_calloc(1, sizeof(struct dense_tensor));
-			allocate_dense_tensor(q->dtype, 2, dim_d, q->degensors[cq]);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(q->ctx) q->dtype, 2, dim_d, q->degensors[cq]);
 		}
 
 		// charge sector must also exist in 'r'
@@ -4610,7 +4826,7 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 			};
 			assert(r->degensors[cr] == NULL);
 			r->degensors[cr] = ct_calloc(1, sizeof(struct dense_tensor));
-			allocate_dense_tensor(r->dtype, 2, dim_d, r->degensors[cr]);
+			allocate_dense_tensor(CT_GPU_CTX_ARG(r->ctx) r->dtype, 2, dim_d, r->degensors[cr]);
 		}
 
 		// perform RQ decomposition of block
@@ -4645,8 +4861,9 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 		};
 		assert(dim_d[0] <= dim_d[1]);
 		q->degensors[c] = ct_calloc(1, sizeof(struct dense_tensor));
-		allocate_zero_dense_tensor(q->dtype, 2, dim_d, q->degensors[c]);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(q->ctx) q->dtype, 2, dim_d, q->degensors[c]);
 		// set diagonal entries to ones
+		#ifndef CT_ENABLE_GPU
 		switch (q->degensors[c]->dtype)
 		{
 			case CT_SINGLE_REAL:
@@ -4691,6 +4908,18 @@ int su2_tensor_rq(const struct su2_tensor* restrict a, const enum qr_mode mode, 
 				assert(false);
 			}
 		}
+		#else
+		// set the diagonal entries in a host buffer and upload it
+		{
+			const size_t q_dtype_size = sizeof_numeric_type(q->dtype);
+			int8_t* q_data = ct_calloc(dim_d[0] * dim_d[1], q_dtype_size);
+			for (ct_long j = 0; j < lmin(dim_d[0], dim_d[1]); j++) {
+				memcpy(q_data + (j*dim_d[1] + j) * q_dtype_size, numeric_one(q->dtype), q_dtype_size);
+			}
+			dense_tensor_copy_from_host(q_data, q->degensors[c]);
+			ct_free(q_data);
+		}
+		#endif
 	}
 
 	// condense charge sector quantum numbers and corresponding degeneracy tensors in 'r'
@@ -4800,7 +5029,7 @@ int su2_tensor_svd(const struct su2_tensor* restrict a, const bool copy_tree_lef
 			dim_degen_shared,
 		};
 
-		allocate_su2_tensor(a->dtype, 2, 1, copy_tree_left ? &a->tree : &flipped_tree, outer_irreps_u, dim_degen_u, u);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, 1, copy_tree_left ? &a->tree : &flipped_tree, outer_irreps_u, dim_degen_u, u);
 		assert(charge_sectors_equal(&u->charge_sectors, &a->charge_sectors));
 	}
 
@@ -4820,7 +5049,7 @@ int su2_tensor_svd(const struct su2_tensor* restrict a, const bool copy_tree_lef
 			a->dim_degen[1],
 		};
 
-		allocate_su2_tensor(a->dtype, 2, 1, copy_tree_left ? &flipped_tree : &a->tree, outer_irreps_vh, dim_degen_vh, vh);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(a->ctx) a->dtype, 2, 1, copy_tree_left ? &flipped_tree : &a->tree, outer_irreps_vh, dim_degen_vh, vh);
 		assert(charge_sectors_equal(&vh->charge_sectors, &a->charge_sectors));
 	}
 
@@ -4830,12 +5059,15 @@ int su2_tensor_svd(const struct su2_tensor* restrict a, const bool copy_tree_lef
 
 	// allocate vector for singular values
 	const ct_long dim_s[1] = { offset_map[a->charge_sectors.nsec] };
-	allocate_dense_tensor(numeric_real_type(a->dtype), 1, dim_s, s);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(a->ctx) numeric_real_type(a->dtype), 1, dim_s, s);
 	const size_t sval_dtype_size = sizeof_numeric_type(s->dtype);
 
 	// perform SVD decompositions of the individual blocks
 	bool failed = false;
+	// in GPU builds, the charge sectors are processed sequentially, since the operations are enqueued via the shared GPU device context
+	#ifndef CT_ENABLE_GPU
 	#pragma omp parallel for schedule(dynamic)
+	#endif
 	for (ct_long c = 0; c < a->charge_sectors.nsec; c++)
 	{
 		const struct dense_tensor* da = a->degensors[c];
@@ -4843,7 +5075,7 @@ int su2_tensor_svd(const struct su2_tensor* restrict a, const bool copy_tree_lef
 		// allocate vector for singular values of current block
 		struct dense_tensor s_block;
 		const ct_long dim_s_block[1] = { u->degensors[c]->dim[1] };
-		allocate_dense_tensor(s->dtype, 1, dim_s_block, &s_block);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, 1, dim_s_block, &s_block);
 
 		// perform singular value decomposition of block
 		int ret = dense_tensor_svd_fill(da, u->degensors[c], &s_block, vh->degensors[c]);
@@ -4853,7 +5085,14 @@ int su2_tensor_svd(const struct su2_tensor* restrict a, const bool copy_tree_lef
 
 		// copy singular values
 		// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+		#ifndef CT_ENABLE_GPU
 		memcpy((int8_t*)s->data + offset_map[c] * sval_dtype_size, s_block.data, s_block.dim[0] * sval_dtype_size);
+		#else
+		if (mojo_gpu_tensor_memcpy(s->ctx, (mojo_gpu_tensor*)((int8_t*)s->data + offset_map[c] * sval_dtype_size), s_block.data, s_block.dim[0] * sval_dtype_size) < 0) {
+			logerror("GPU function for copying singular values failed\n");
+			failed = true;
+		}
+		#endif
 
 		// 'j' quantum numbers of current sector
 		const qnumber* jlist = &a->charge_sectors.jlists[c * a->charge_sectors.ndim];
@@ -5125,7 +5364,7 @@ void su2_tensor_serialize_entries(const struct su2_tensor* t, void* entries)
 		assert(d != NULL);
 		assert(d->dtype == t->dtype);
 		const size_t nbytes = dense_tensor_num_elements(d) * dtype_size;
-		memcpy(pentries, d->data, nbytes);
+		dense_tensor_copy_to_host(d, pentries);
 		pentries += nbytes;
 	}
 }
@@ -5148,7 +5387,7 @@ void su2_tensor_deserialize_entries(struct su2_tensor* t, const void* entries)
 		assert(d != NULL);
 		assert(d->dtype == t->dtype);
 		const size_t nbytes = dense_tensor_num_elements(d) * dtype_size;
-		memcpy(d->data, pentries, nbytes);
+		dense_tensor_copy_from_host(pentries, d);
 		pentries += nbytes;
 	}
 }
@@ -5179,9 +5418,9 @@ void su2_tensor_serialize_renormalized_entries(const struct su2_tensor* t, void*
 
 				const struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
-				const float* ddata = d->data;
+				dense_tensor_copy_to_host(d, pentries);
 				for (ct_long i = 0; i < nelem; i++) {
-					pentries[i] = factor * ddata[i];
+					pentries[i] *= factor;
 				}
 				pentries += nelem;
 			}
@@ -5202,9 +5441,9 @@ void su2_tensor_serialize_renormalized_entries(const struct su2_tensor* t, void*
 
 				const struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
-				const double* ddata = d->data;
+				dense_tensor_copy_to_host(d, pentries);
 				for (ct_long i = 0; i < nelem; i++) {
-					pentries[i] = factor * ddata[i];
+					pentries[i] *= factor;
 				}
 				pentries += nelem;
 			}
@@ -5225,9 +5464,9 @@ void su2_tensor_serialize_renormalized_entries(const struct su2_tensor* t, void*
 
 				const struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
-				const scomplex* ddata = d->data;
+				dense_tensor_copy_to_host(d, pentries);
 				for (ct_long i = 0; i < nelem; i++) {
-					pentries[i] = factor * ddata[i];
+					pentries[i] *= factor;
 				}
 				pentries += nelem;
 			}
@@ -5248,9 +5487,9 @@ void su2_tensor_serialize_renormalized_entries(const struct su2_tensor* t, void*
 
 				const struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
-				const dcomplex* ddata = d->data;
+				dense_tensor_copy_to_host(d, pentries);
 				for (ct_long i = 0; i < nelem; i++) {
-					pentries[i] = factor * ddata[i];
+					pentries[i] *= factor;
 				}
 				pentries += nelem;
 			}
@@ -5291,10 +5530,18 @@ void su2_tensor_deserialize_renormalized_entries(struct su2_tensor* t, const voi
 
 				struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
+				#ifndef CT_ENABLE_GPU
 				float* ddata = d->data;
+				#else
+				float* ddata = ct_malloc(nelem * sizeof(float));
+				#endif
 				for (ct_long i = 0; i < nelem; i++) {
 					ddata[i] = factor * pentries[i];
 				}
+				#ifdef CT_ENABLE_GPU
+				dense_tensor_copy_from_host(ddata, d);
+				ct_free(ddata);
+				#endif
 				pentries += nelem;
 			}
 
@@ -5314,10 +5561,18 @@ void su2_tensor_deserialize_renormalized_entries(struct su2_tensor* t, const voi
 
 				struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
+				#ifndef CT_ENABLE_GPU
 				double* ddata = d->data;
+				#else
+				double* ddata = ct_malloc(nelem * sizeof(double));
+				#endif
 				for (ct_long i = 0; i < nelem; i++) {
 					ddata[i] = factor * pentries[i];
 				}
+				#ifdef CT_ENABLE_GPU
+				dense_tensor_copy_from_host(ddata, d);
+				ct_free(ddata);
+				#endif
 				pentries += nelem;
 			}
 
@@ -5337,10 +5592,18 @@ void su2_tensor_deserialize_renormalized_entries(struct su2_tensor* t, const voi
 
 				struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
+				#ifndef CT_ENABLE_GPU
 				scomplex* ddata = d->data;
+				#else
+				scomplex* ddata = ct_malloc(nelem * sizeof(scomplex));
+				#endif
 				for (ct_long i = 0; i < nelem; i++) {
 					ddata[i] = factor *  pentries[i];
 				}
+				#ifdef CT_ENABLE_GPU
+				dense_tensor_copy_from_host(ddata, d);
+				ct_free(ddata);
+				#endif
 				pentries += nelem;
 			}
 
@@ -5360,10 +5623,18 @@ void su2_tensor_deserialize_renormalized_entries(struct su2_tensor* t, const voi
 
 				struct dense_tensor* d = t->degensors[c];
 				const ct_long nelem = dense_tensor_num_elements(d);
+				#ifndef CT_ENABLE_GPU
 				dcomplex* ddata = d->data;
+				#else
+				dcomplex* ddata = ct_malloc(nelem * sizeof(dcomplex));
+				#endif
 				for (ct_long i = 0; i < nelem; i++) {
 					ddata[i] = factor * pentries[i];
 				}
+				#ifdef CT_ENABLE_GPU
+				dense_tensor_copy_from_host(ddata, d);
+				ct_free(ddata);
+				#endif
 				pentries += nelem;
 			}
 

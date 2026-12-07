@@ -15,7 +15,7 @@ enum activation_function_type
 {
 	ACTIVATION_IDENTITY = 0,  //!< identity map
 	ACTIVATION_RELU     = 1,  //!< rectified linear unit function: max(0, x)
-	ACTIVATION_SILU     = 2,  //!< sigmoid linear unit function: x * sigma(x) with sigma(x) = 1 / (1 + exp(-x))
+	ACTIVATION_SILU     = 2,  //!< sigmoid linear unit function: x * sigma(x) with sigma(x) = 1 / (1 + exp(-x)); not supported for complex data types if GPU support is enabled
 };
 
 

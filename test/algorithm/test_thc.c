@@ -6,17 +6,17 @@
 
 char* test_apply_thc_spin_molecular_hamiltonian()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_apply_thc_spin_molecular_hamiltonian.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_apply_thc_spin_molecular_hamiltonian failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_apply_thc_spin_molecular_hamiltonian.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_apply_thc_spin_molecular_hamiltonian failed";
-	}
 
 	// number of spin-endowed lattice sites
 	const int nsites = 5;
@@ -133,11 +133,11 @@ char* test_apply_thc_spin_molecular_hamiltonian()
 	delete_dense_tensor(&thc_kernel);
 	delete_dense_tensor(&tkin);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -145,17 +145,17 @@ char* test_apply_thc_spin_molecular_hamiltonian()
 
 char* test_thc_spin_molecular_hamiltonian_to_matrix()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_thc_spin_molecular_hamiltonian_to_matrix.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_thc_spin_molecular_hamiltonian_to_matrix failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_thc_spin_molecular_hamiltonian_to_matrix.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_thc_spin_molecular_hamiltonian_to_matrix failed";
-	}
 
 	// number of spin-endowed lattice sites
 	const int nsites = 4;
@@ -220,11 +220,11 @@ char* test_thc_spin_molecular_hamiltonian_to_matrix()
 	delete_dense_tensor(&thc_kernel);
 	delete_dense_tensor(&tkin);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }

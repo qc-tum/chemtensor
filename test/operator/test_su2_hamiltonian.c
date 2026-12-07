@@ -1,5 +1,6 @@
 #include "su2_hamiltonian.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 char* test_heisenberg_1d_su2_mpo()
@@ -9,6 +10,13 @@ char* test_heisenberg_1d_su2_mpo()
 		return "'H5Fopen' in test_heisenberg_1d_su2_mpo failed";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const int nsites = 5;
 
@@ -16,7 +24,7 @@ char* test_heisenberg_1d_su2_mpo()
 	const double J = 11./7;
 
 	struct su2_mpo heisenberg_1d_mpo;
-	construct_heisenberg_1d_su2_mpo(nsites, J, &heisenberg_1d_mpo);
+	construct_heisenberg_1d_su2_mpo(CT_GPU_CTX_ARG(ctx) nsites, J, &heisenberg_1d_mpo);
 	if (!su2_mpo_is_consistent(&heisenberg_1d_mpo)) {
 		return "internal consistency check for SU(2) symmetric Heisenberg Hamiltonian MPO failed";
 	}
@@ -45,9 +53,9 @@ char* test_heisenberg_1d_su2_mpo()
 			return "obtaining dimensions of reference Hamiltonian failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &heisenberg_1d_mat_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &heisenberg_1d_mat_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, "heisenberg_1d_mat", H5T_NATIVE_DOUBLE, heisenberg_1d_mat_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "heisenberg_1d_mat", &heisenberg_1d_mat_ref) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -62,6 +70,10 @@ char* test_heisenberg_1d_su2_mpo()
 	delete_dense_tensor(&heisenberg_1d_mat);
 	delete_su2_mpo(&heisenberg_1d_mpo);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	H5Fclose(file);
 
 	return 0;
@@ -74,6 +86,13 @@ char* test_fermi_hubbard_1d_su2_mpo()
 	if (file < 0) {
 		return "'H5Fopen' in test_fermi_hubbard_1d_su2_mpo failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// number of lattice sites
 	int nsites;
@@ -94,7 +113,7 @@ char* test_fermi_hubbard_1d_su2_mpo()
 	}
 
 	struct su2_mpo fermi_hubbard_1d_mpo;
-	construct_fermi_hubbard_1d_su2_mpo(nsites, t, u, mu, &fermi_hubbard_1d_mpo);
+	construct_fermi_hubbard_1d_su2_mpo(CT_GPU_CTX_ARG(ctx) nsites, t, u, mu, &fermi_hubbard_1d_mpo);
 	if (!su2_mpo_is_consistent(&fermi_hubbard_1d_mpo)) {
 		return "internal consistency check for SU(2) symmetric Fermi-Hubbard Hamiltonian MPO failed";
 	}
@@ -123,9 +142,9 @@ char* test_fermi_hubbard_1d_su2_mpo()
 			return "obtaining dimensions of reference Hamiltonian failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &fermi_hubbard_1d_mat_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &fermi_hubbard_1d_mat_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, "fermi_hubbard_1d_mat", H5T_NATIVE_DOUBLE, fermi_hubbard_1d_mat_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "fermi_hubbard_1d_mat", &fermi_hubbard_1d_mat_ref) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -139,6 +158,10 @@ char* test_fermi_hubbard_1d_su2_mpo()
 	delete_dense_tensor(&fermi_hubbard_1d_mat_ref);
 	delete_dense_tensor(&fermi_hubbard_1d_mat);
 	delete_su2_mpo(&fermi_hubbard_1d_mpo);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	H5Fclose(file);
 

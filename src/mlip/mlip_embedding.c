@@ -71,14 +71,27 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 
 	// allocate radial embedding tensor
 	const ct_long dim_radial[2] = { num_edges, model->params.num_bessel_func };
-	allocate_dense_tensor(model->params.dtype, 2, dim_radial, &embedding->radial);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(atomic_data->positions.ctx) model->params.dtype, 2, dim_radial, &embedding->radial);
 
 	// allocate angular embedding tensor
 	assert(model->params.l_max >= 0);
 	const ct_long dim_angular[2] = { num_edges, (model->params.l_max + 1) * (model->params.l_max + 1) };
-	allocate_dense_tensor(model->params.dtype, 2, dim_angular, &embedding->angular);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(atomic_data->positions.ctx) model->params.dtype, 2, dim_angular, &embedding->angular);
 
 	embedding->edge_indices = ct_malloc(num_edges * 2 * sizeof(int));
+
+	// atomic positions and entries of the radial and angular embeddings in host memory
+	// (positions downloaded from and embeddings uploaded to GPU memory if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
+	const void* pos_data = atomic_data->positions.data;
+	void* radial_data    = embedding->radial.data;
+	void* angular_data   = embedding->angular.data;
+	#else
+	void* pos_data = ct_malloc(dense_tensor_num_elements(&atomic_data->positions) * sizeof_numeric_type(atomic_data->positions.dtype));
+	dense_tensor_copy_to_host(&atomic_data->positions, pos_data);
+	void* radial_data  = ct_malloc(dense_tensor_num_elements(&embedding->radial)  * sizeof_numeric_type(embedding->radial.dtype));
+	void* angular_data = ct_malloc(dense_tensor_num_elements(&embedding->angular) * sizeof_numeric_type(embedding->angular.dtype));
+	#endif
 
 	int i_edge = 0;
 	for (int i = 0; i < atomic_data->neighbors.num_nodes; i++)
@@ -92,7 +105,7 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 
 			if (atomic_data->positions.dtype == CT_SINGLE_REAL)
 			{
-				const float* pos = atomic_data->positions.data;
+				const float* pos = pos_data;
 				float vec[3] = {
 					pos[3*j    ] - pos[3*i    ],
 					pos[3*j + 1] - pos[3*i + 1],
@@ -119,7 +132,7 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 				const float r_cut_val = *((float*)model->params.r_cut);
 
 				// zeroth-order Bessel functions (sinc function)
-				float* j0 = (float*)embedding->radial.data + i_edge * model->params.num_bessel_func;
+				float* j0 = (float*)radial_data + i_edge * model->params.num_bessel_func;
 				const float prefactor = sqrtf(2.f / r_cut_val);
 				if (r > 0)
 				{
@@ -137,7 +150,7 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 				}
 
 				// spherical harmonics
-				float* yv = (float*)embedding->angular.data + i_edge * embedding->angular.dim[1];
+				float* yv = (float*)angular_data + i_edge * embedding->angular.dim[1];
 				const float sqrt4pi = 3.5449077018110320546f;  // sqrt(4 pi)
 				for (qnumber l = 0; l <= model->params.l_max; l++)
 				{
@@ -148,13 +161,13 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 					}
 					yv += (2*l + 1);
 				}
-				assert(yv == (float*)embedding->angular.data + (i_edge + 1) * embedding->angular.dim[1]);
+				assert(yv == (float*)angular_data + (i_edge + 1) * embedding->angular.dim[1]);
 			}
 			else
 			{
 				assert(atomic_data->positions.dtype == CT_DOUBLE_REAL);
 
-				const double* pos = atomic_data->positions.data;
+				const double* pos = pos_data;
 				double vec[3] = {
 					pos[3*j    ] - pos[3*i    ],
 					pos[3*j + 1] - pos[3*i + 1],
@@ -181,7 +194,7 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 				const double r_cut_val = *((double*)model->params.r_cut);
 
 				// zeroth-order Bessel functions (sinc function)
-				double* j0 = (double*)embedding->radial.data + i_edge * model->params.num_bessel_func;
+				double* j0 = (double*)radial_data + i_edge * model->params.num_bessel_func;
 				const double prefactor = sqrt(2.0 / r_cut_val);
 				if (r > 0)
 				{
@@ -199,7 +212,7 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 				}
 
 				// spherical harmonics
-				double* yv = (double*)embedding->angular.data + i_edge * embedding->angular.dim[1];
+				double* yv = (double*)angular_data + i_edge * embedding->angular.dim[1];
 				const double sqrt4pi = 3.5449077018110320546;  // sqrt(4 pi)
 				for (qnumber l = 0; l <= model->params.l_max; l++)
 				{
@@ -210,13 +223,21 @@ void mlip_embedding_from_atomic_data(const struct mlip_atomic_data* atomic_data,
 					}
 					yv += (2*l + 1);
 				}
-				assert(yv == (double*)embedding->angular.data + (i_edge + 1) * embedding->angular.dim[1]);
+				assert(yv == (double*)angular_data + (i_edge + 1) * embedding->angular.dim[1]);
 			}
 
 			i_edge++;
 		}
 	}
 	assert(i_edge == num_edges);
+
+	#ifdef CT_ENABLE_GPU
+	dense_tensor_copy_from_host(angular_data, &embedding->angular);
+	dense_tensor_copy_from_host(radial_data,  &embedding->radial);
+	ct_free(angular_data);
+	ct_free(radial_data);
+	ct_free(pos_data);
+	#endif
 }
 
 

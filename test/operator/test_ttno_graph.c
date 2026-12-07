@@ -10,17 +10,17 @@
 
 char* test_ttno_graph_from_opchains()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_ttno_graph_from_opchains.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_ttno_graph_from_opchains failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_ttno_graph_from_opchains.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_ttno_graph_from_opchains failed";
-	}
 
 	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
@@ -198,12 +198,12 @@ char* test_ttno_graph_from_opchains()
 	ct_free(chains);
 	delete_ttno_graph(&graph);
 
-	H5Tclose(hdf5_dcomplex_id);
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Tclose(hdf5_dcomplex_id);
+	H5Fclose(file);
 
 	return 0;
 }

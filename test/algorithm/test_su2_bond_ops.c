@@ -22,10 +22,10 @@ static void su2_to_block_sparse_tensor(const struct su2_tensor* s, struct block_
 		qnums[i] = ct_calloc(s_dns.dim[i], sizeof(qnumber));
 	}
 	
-	allocate_block_sparse_tensor(s->dtype, s->ndim_logical, s_dns.dim, ABELIAN_SYMMETRY_NONE, axis_dir, (const qnumber**)qnums, t);
+	allocate_block_sparse_tensor(CT_GPU_CTX_ARG(s->ctx) s->dtype, s->ndim_logical, s_dns.dim, ABELIAN_SYMMETRY_NONE, axis_dir, (const qnumber**)qnums, t);
 
 	assert(t->nblocks == 1);
-	memcpy(t->data, s_dns.data, dense_tensor_num_elements(&s_dns) * sizeof_numeric_type(s_dns.dtype));
+	dense_to_block_sparse_tensor_entries(&s_dns, t);
 
 	for (int i = 0; i < s->ndim_logical; i++) {
 		ct_free(qnums[i]);
@@ -38,6 +38,13 @@ static void su2_to_block_sparse_tensor(const struct su2_tensor* s, struct block_
 
 char* test_split_su2_matrix_svd()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(102, &rng_state);
 
@@ -101,7 +108,7 @@ char* test_split_su2_matrix_svd()
 							dim_degen1,
 						};
 
-						allocate_su2_tensor(CT_DOUBLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
+						allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
 
 						// fill degeneracy tensors with random entries
 						dcomplex alpha;
@@ -221,6 +228,10 @@ char* test_split_su2_matrix_svd()
 			}
 		}
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

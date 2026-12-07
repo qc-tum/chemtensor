@@ -9,6 +9,13 @@
 
 char* test_su2_contraction_operator_step_left()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// physical site
 	// 'j' quantum numbers
 	qnumber site_jlist[] = { 1, 3 };
@@ -77,7 +84,7 @@ char* test_su2_contraction_operator_step_left()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[3] = { bond_al_dim_degen, site_dim_degen, right_bond_dim_degen };
 
-		allocate_su2_tensor(dtype, 3, 0, &tree, outer_irreps, dim_degen, &a);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 3, 0, &tree, outer_irreps, dim_degen, &a);
 		assert(su2_tensor_is_consistent(&a));
 		assert(a.charge_sectors.nsec > 0);
 
@@ -117,7 +124,7 @@ char* test_su2_contraction_operator_step_left()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[3] = { bond_bl_dim_degen, site_dim_degen, right_bond_dim_degen };
 
-		allocate_su2_tensor(dtype, 3, 0, &tree, outer_irreps, dim_degen, &b);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 3, 0, &tree, outer_irreps, dim_degen, &b);
 		assert(su2_tensor_is_consistent(&b));
 		assert(b.charge_sectors.nsec > 0);
 
@@ -162,7 +169,7 @@ char* test_su2_contraction_operator_step_left()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[4] = { bond_wl_dim_degen, site_dim_degen, site_dim_degen, right_bond_dim_degen };
 
-		allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, &w);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, &w);
 		assert(su2_tensor_is_consistent(&w));
 		assert(w.charge_sectors.nsec > 0);
 
@@ -207,7 +214,7 @@ char* test_su2_contraction_operator_step_left()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[4] = { left_bond_dim_degen, bond_al_dim_degen, bond_wl_dim_degen, bond_bl_dim_degen };
 
-		allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, &l);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, &l);
 		assert(su2_tensor_is_consistent(&l));
 		assert(l.charge_sectors.nsec > 0);
 
@@ -292,12 +299,23 @@ char* test_su2_contraction_operator_step_left()
 	delete_su2_tensor(&b);
 	delete_su2_tensor(&a);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_mpo_inner_product()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const int nsites = 5;
 
@@ -318,7 +336,7 @@ char* test_su2_mpo_inner_product()
 		const qnumber max_bond_irrep = 5;
 		const ct_long max_bond_dim_degen = 4;
 
-		construct_random_su2_mps(CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
+		construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &psi);
 		// rescale tensors such that overall state norm is around 1
 		for (int l = 0; l < nsites; l++)
 		{
@@ -336,7 +354,7 @@ char* test_su2_mpo_inner_product()
 		const qnumber max_bond_irrep = 3;
 		const ct_long max_bond_dim_degen = 7;
 
-		construct_random_su2_mps(CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &chi);
+		construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &chi);
 		// rescale tensors such that overall state norm is around 1
 		for (int l = 0; l < nsites; l++)
 		{
@@ -353,7 +371,7 @@ char* test_su2_mpo_inner_product()
 		const qnumber max_bond_irrep = 5;
 		const ct_long max_bond_dim_degen = 3;
 
-		construct_random_su2_mpo(CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, max_bond_irrep, max_bond_dim_degen, &rng_state, &op);
+		construct_random_su2_mpo(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, max_bond_irrep, max_bond_dim_degen, &rng_state, &op);
 		// rescale tensors such that overall norm is around 1
 		for (int l = 0; l < nsites; l++)
 		{
@@ -441,12 +459,23 @@ char* test_su2_mpo_inner_product()
 	delete_su2_mps(&chi);
 	delete_su2_mps(&psi);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_apply_local_hamiltonian()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// physical site
 	// 'j' quantum numbers
 	qnumber site_jlist[] = { 0, 2 };
@@ -539,7 +568,7 @@ char* test_su2_apply_local_hamiltonian()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[3] = { bond_al_dim_degen, site_dim_degen, bond_ar_dim_degen };
 
-		allocate_su2_tensor(dtype, 3, 0, &tree, outer_irreps, dim_degen, &a);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 3, 0, &tree, outer_irreps, dim_degen, &a);
 		assert(su2_tensor_is_consistent(&a));
 		assert(a.charge_sectors.nsec > 0);
 
@@ -576,7 +605,7 @@ char* test_su2_apply_local_hamiltonian()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[4] = { bond_wl_dim_degen, site_dim_degen, site_dim_degen, bond_wr_dim_degen };
 
-		allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, &w);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, &w);
 		assert(su2_tensor_is_consistent(&w));
 		assert(w.charge_sectors.nsec > 0);
 
@@ -613,7 +642,7 @@ char* test_su2_apply_local_hamiltonian()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[4] = { outer_bond_dim_degen, bond_al_dim_degen, bond_wl_dim_degen, bond_bl_dim_degen };
 
-		allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, &l);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, &l);
 		assert(su2_tensor_is_consistent(&l));
 		assert(l.charge_sectors.nsec > 0);
 
@@ -650,7 +679,7 @@ char* test_su2_apply_local_hamiltonian()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[4] = { bond_ar_dim_degen, bond_wr_dim_degen, bond_br_dim_degen, outer_bond_dim_degen };
 
-		allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, &r);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, &r);
 		assert(su2_tensor_is_consistent(&r));
 		assert(r.charge_sectors.nsec > 0);
 
@@ -734,6 +763,10 @@ char* test_su2_apply_local_hamiltonian()
 	delete_su2_tensor(&l);
 	delete_su2_tensor(&w);
 	delete_su2_tensor(&a);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

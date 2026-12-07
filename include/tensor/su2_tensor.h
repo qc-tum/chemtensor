@@ -16,11 +16,14 @@
 ///
 struct su2_tensor
 {
-	struct su2_fuse_split_tree tree;            //!< internal fusion-splitting tree
-	struct su2_irreducible_list* outer_irreps;  //!< lists of irreducible 'j' quantum numbers times 2, for each outer (logical and auxiliary) axis
-	struct charge_sectors charge_sectors;       //!< charge sectors (irreducible logical, auxiliary and internal 'j' quantum number configurations), computed from 'tree' and 'outer_irreps', and sorted lexicographically
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx;                      //!< GPU device context of the degeneracy tensors (not owned by the tensor)
+	#endif
 	struct dense_tensor** degensors;            //!< dense "degeneracy" tensors, pointer array of length "number of charge sectors"
+	struct su2_irreducible_list* outer_irreps;  //!< lists of irreducible 'j' quantum numbers times 2, for each outer (logical and auxiliary) axis
 	ct_long** dim_degen;                        //!< degeneracy dimension for each logical axis; indexed by corresponding 'j' quantum number
+	struct su2_fuse_split_tree tree;            //!< internal fusion-splitting tree
+	struct charge_sectors charge_sectors;       //!< charge sectors (irreducible logical, auxiliary and internal 'j' quantum number configurations), computed from 'tree' and 'outer_irreps', and sorted lexicographically
 	enum numeric_type dtype;                    //!< numeric data type
 	int ndim_logical;                           //!< number of logical dimensions
 	int ndim_auxiliary;                         //!< number of auxiliary dimensions (dummy outer axes in fusion-splitting tree)
@@ -32,9 +35,9 @@ struct su2_tensor
 
 // allocation and construction
 
-void allocate_empty_su2_tensor(const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t);
+void allocate_empty_su2_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t);
 
-void allocate_su2_tensor(const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t);
+void allocate_su2_tensor(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const int ndim_logical, int ndim_auxiliary, const struct su2_fuse_split_tree* tree, const struct su2_irreducible_list* outer_irreps, const ct_long** dim_degen, struct su2_tensor* t);
 
 void allocate_su2_tensor_like(const struct su2_tensor* s, struct su2_tensor* t);
 

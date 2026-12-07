@@ -22,9 +22,9 @@ struct four_tensor_data_entry
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Set a single double entry of a degree-four tensor (helper function).
+/// \brief Set a single double entry of a degree-four tensor 't' (helper function), with 'data' pointing to the entries of 't' in host memory.
 ///
-static inline void set_four_tensor_data_entry(const struct four_tensor_data_entry* entry, struct dense_tensor* t)
+static inline void set_four_tensor_data_entry(const struct four_tensor_data_entry* entry, const struct dense_tensor* t, double* data)
 {
 	assert(t->ndim == 4);
 	assert(0 <= entry->i[0] && entry->i[0] < t->dim[0]);
@@ -33,7 +33,6 @@ static inline void set_four_tensor_data_entry(const struct four_tensor_data_entr
 	assert(0 <= entry->i[3] && entry->i[3] < t->dim[3]);
 	assert(t->dtype == CT_DOUBLE_REAL);
 
-	double* data = t->data;
 	data[((entry->i[0]*t->dim[1] + entry->i[1])*t->dim[2] + entry->i[2])*t->dim[3] + entry->i[3]] = entry->val;
 }
 
@@ -72,10 +71,21 @@ static void su2_four_tensor_set_entries(const struct su2_four_tensor_sector_data
 
 		struct dense_tensor* dt = t->degensors[c];
 		assert(dt != NULL);
+		// entries of the degeneracy tensor in host memory (downloaded and uploaded again if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
+		double* dt_data = dt->data;
+		#else
+		double* dt_data = ct_malloc(dense_tensor_num_elements(dt) * sizeof(double));
+		dense_tensor_copy_to_host(dt, dt_data);
+		#endif
 		for (int j = 0; j < data[i].nentries; j++)
 		{
-			set_four_tensor_data_entry(&data[i].entries[j], dt);
+			set_four_tensor_data_entry(&data[i].entries[j], dt, dt_data);
 		}
+		#ifdef CT_ENABLE_GPU
+		dense_tensor_copy_from_host(dt_data, dt);
+		ct_free(dt_data);
+		#endif
 
 		// mark as retained
 		retained[c] = true;
@@ -105,7 +115,7 @@ static void su2_four_tensor_set_entries(const struct su2_four_tensor_sector_data
 ///
 /// \brief Construct the SU(2) symmetric MPO representation of the XXX Heisenberg Hamiltonian 'sum J (X X + Y Y + Z Z)' on a one-dimensional lattice.
 ///
-void construct_heisenberg_1d_su2_mpo(const int nsites, const double J, struct su2_mpo* mpo)
+void construct_heisenberg_1d_su2_mpo(CT_GPU_CTX_PARAM(ctx) const int nsites, const double J, struct su2_mpo* mpo)
 {
 	// structural tensors (Clebsch-Gordan coefficients) generate the
 	// 1/2 (S_up ⊗ S_down + S_down ⊗ S_up) + S_z ⊗ S_z term,
@@ -164,7 +174,7 @@ void construct_heisenberg_1d_su2_mpo(const int nsites, const double J, struct su
 		bond_dim_degen[nsites] = bond_dim_degen_boundary;
 	}
 
-	allocate_su2_mpo(CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, bond_irreps, bond_dim_degen, mpo);
+	allocate_su2_mpo(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, bond_irreps, bond_dim_degen, mpo);
 
 	ct_free(bond_dim_degen);
 	ct_free(bond_irreps);
@@ -296,7 +306,7 @@ void construct_heisenberg_1d_su2_mpo(const int nsites, const double J, struct su
 ///
 /// \brief Construct the SU(2) symmetric MPO representation of the Fermi-Hubbard Hamiltonian with nearest-neighbor hopping on a one-dimensional lattice.
 ///
-void construct_fermi_hubbard_1d_su2_mpo(const int nsites, const double t, const double u, const double mu, struct su2_mpo* mpo)
+void construct_fermi_hubbard_1d_su2_mpo(CT_GPU_CTX_PARAM(ctx) const int nsites, const double t, const double u, const double mu, struct su2_mpo* mpo)
 {
 	// ordering of physical basis states per site:
 	//   j   degeneracy   states
@@ -362,7 +372,7 @@ void construct_fermi_hubbard_1d_su2_mpo(const int nsites, const double t, const 
 		bond_dim_degen[nsites] = bond_dim_degen_boundary;
 	}
 
-	allocate_su2_mpo(CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, bond_irreps, bond_dim_degen, mpo);
+	allocate_su2_mpo(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, nsites, &site_irreps, site_dim_degen, bond_irreps, bond_dim_degen, mpo);
 
 	ct_free(bond_dim_degen);
 	ct_free(bond_irreps);

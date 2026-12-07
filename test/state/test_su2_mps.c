@@ -9,6 +9,13 @@
 
 char* test_su2_mps_orthonormalize_qr()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const int nsites = 5;
 
@@ -32,7 +39,7 @@ char* test_su2_mps_orthonormalize_qr()
 			const ct_long max_bond_dim_degen = 13;
 
 			struct su2_mps mps;
-			construct_random_su2_mps(CT_DOUBLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &mps);
+			construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &mps);
 			// rescale tensors such that overall state norm is around 1
 			for (int l = 0; l < nsites; l++)
 			{
@@ -116,12 +123,23 @@ char* test_su2_mps_orthonormalize_qr()
 		}
 	}
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_mps_split_tensor_svd()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	struct rng_state rng_state;
 	seed_rng_state(61, &rng_state);
 
@@ -189,7 +207,7 @@ char* test_su2_mps_split_tensor_svd()
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[3] = { bond_dim_degen[l], site_dim_degen[l], bond_dim_degen[l + 1] };
 
-		allocate_su2_tensor(CT_DOUBLE_COMPLEX, 3, 0, &tree, outer_irreps, dim_degen, &a_init[l]);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 3, 0, &tree, outer_irreps, dim_degen, &a_init[l]);
 		su2_tensor_delete_charge_sector_by_index(&a_init[l], l + 1);
 		assert(su2_tensor_is_consistent(&a_init[l]));
 
@@ -280,12 +298,23 @@ char* test_su2_mps_split_tensor_svd()
 	delete_dense_tensor(&a_pair_dns);
 	delete_su2_tensor(&a_pair);
 
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
+
 	return 0;
 }
 
 
 char* test_su2_mps_to_statevector()
 {
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
+
 	// number of lattice sites
 	const int nsites = 5;
 
@@ -305,7 +334,7 @@ char* test_su2_mps_to_statevector()
 	const ct_long max_bond_dim_degen = 11;
 
 	struct su2_mps mps;
-	construct_random_su2_mps(CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &mps);
+	construct_random_su2_mps(CT_GPU_CTX_ARG(ctx) CT_SINGLE_COMPLEX, nsites, &site_irreps, site_dim_degen, irrep_sector, max_bond_irrep, max_bond_dim_degen, &rng_state, &mps);
 	// rescale tensors such that overall state norm is around 1
 	for (int l = 0; l < nsites; l++)
 	{
@@ -386,6 +415,10 @@ char* test_su2_mps_to_statevector()
 	delete_dense_tensor(&vec_dns);
 	delete_su2_tensor(&vec);
 	delete_su2_mps(&mps);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	return 0;
 }

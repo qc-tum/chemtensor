@@ -7,9 +7,9 @@
 #include "su2_mpo.h"
 
 
-void su2_create_dummy_operator_block_right(const enum numeric_type dtype, const qnumber irrep_sector_state, struct su2_tensor* r);
+void su2_create_dummy_operator_block_right(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, const qnumber irrep_sector_state, struct su2_tensor* r);
 
-void su2_create_dummy_operator_block_left(const enum numeric_type dtype, struct su2_tensor* l);
+void su2_create_dummy_operator_block_left(CT_GPU_CTX_PARAM(ctx) const enum numeric_type dtype, struct su2_tensor* l);
 
 void su2_contraction_operator_step_right(const struct su2_tensor* a, const struct su2_tensor* b,
 	const struct su2_tensor* w, const struct su2_tensor* r, struct su2_tensor* r_next);

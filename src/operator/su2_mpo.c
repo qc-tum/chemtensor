@@ -11,7 +11,7 @@
 ///
 /// \brief Allocate memory for an SU(2) symmetric matrix product operator.
 ///
-void allocate_su2_mpo(
+void allocate_su2_mpo(CT_GPU_CTX_PARAM(ctx)
 	const enum numeric_type dtype, const int nsites,
 	const struct su2_irreducible_list* restrict site_irreps, const ct_long* restrict site_dim_degen,
 	const struct su2_irreducible_list* restrict bond_irreps, const ct_long** restrict bond_dim_degen,
@@ -50,7 +50,7 @@ void allocate_su2_mpo(
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[4] = { bond_dim_degen[l], site_dim_degen, site_dim_degen, bond_dim_degen[l + 1] };
 
-		allocate_su2_tensor(dtype, 4, 0, &tree, outer_irreps, dim_degen, &mpo->a[l]);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 4, 0, &tree, outer_irreps, dim_degen, &mpo->a[l]);
 		assert(su2_tensor_is_consistent(&mpo->a[l]));
 
 		if (mpo->a[l].charge_sectors.nsec == 0) {
@@ -80,7 +80,7 @@ void delete_su2_mpo(struct su2_mpo* mpo)
 /// \brief Construct an SU(2) symmetric matrix product operator with random normal degeneracy tensor entries
 /// and overall irreducible quantum number sector zero.
 ///
-void construct_random_su2_mpo(
+void construct_random_su2_mpo(CT_GPU_CTX_PARAM(ctx)
 	const enum numeric_type dtype, const int nsites,
 	const struct su2_irreducible_list* site_irreps, const ct_long* site_dim_degen,
 	const qnumber max_bond_irrep, const ct_long max_bond_dim_degen,
@@ -165,7 +165,7 @@ void construct_random_su2_mpo(
 		}
 	}
 
-	allocate_su2_mpo(dtype, nsites, site_irreps, site_dim_degen, bond_irreps, (const ct_long**)bond_dim_degen, mpo);
+	allocate_su2_mpo(CT_GPU_CTX_ARG(ctx) dtype, nsites, site_irreps, site_dim_degen, bond_irreps, (const ct_long**)bond_dim_degen, mpo);
 
 	for (int l = 0; l < nsites + 1; l++)
 	{

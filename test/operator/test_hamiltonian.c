@@ -6,17 +6,17 @@
 
 char* test_ising_1d_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_ising_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_ising_1d_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_ising_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_ising_1d_mpo failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 7;
@@ -70,11 +70,11 @@ char* test_ising_1d_mpo()
 	delete_dense_tensor(&ising_1d_mat_ref);
 	delete_mpo(&ising_1d_mpo);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -82,17 +82,17 @@ char* test_ising_1d_mpo()
 
 char* test_heisenberg_xxz_1d_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_heisenberg_xxz_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_heisenberg_xxz_1d_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_heisenberg_xxz_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_heisenberg_xxz_1d_mpo failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 7;
@@ -146,11 +146,11 @@ char* test_heisenberg_xxz_1d_mpo()
 	delete_dense_tensor(&heisenberg_xxz_1d_mat_ref);
 	delete_mpo(&heisenberg_xxz_1d_mpo);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -158,17 +158,17 @@ char* test_heisenberg_xxz_1d_mpo()
 
 char* test_bose_hubbard_1d_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_bose_hubbard_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_bose_hubbard_1d_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_bose_hubbard_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_bose_hubbard_1d_mpo failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 5;
@@ -225,11 +225,11 @@ char* test_bose_hubbard_1d_mpo()
 	delete_dense_tensor(&bose_hubbard_1d_mat_ref);
 	delete_mpo(&bose_hubbard_1d_mpo);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -237,17 +237,17 @@ char* test_bose_hubbard_1d_mpo()
 
 char* test_fermi_hubbard_1d_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_fermi_hubbard_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_fermi_hubbard_1d_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_fermi_hubbard_1d_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_fermi_hubbard_1d_mpo failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 4;
@@ -301,11 +301,11 @@ char* test_fermi_hubbard_1d_mpo()
 	delete_dense_tensor(&fermi_hubbard_1d_mat_ref);
 	delete_mpo(&fermi_hubbard_1d_mpo);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -313,17 +313,17 @@ char* test_fermi_hubbard_1d_mpo()
 
 char* test_molecular_hamiltonian_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_molecular_hamiltonian_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_molecular_hamiltonian_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_molecular_hamiltonian_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_molecular_hamiltonian_mpo failed";
-	}
 
 	// number of fermionic modes (orbitals)
 	const int nmodes = 7;
@@ -418,11 +418,11 @@ char* test_molecular_hamiltonian_mpo()
 		delete_dense_tensor(&tkin);
 	}
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -430,17 +430,17 @@ char* test_molecular_hamiltonian_mpo()
 
 char* test_spin_molecular_hamiltonian_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_spin_molecular_hamiltonian_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_spin_molecular_hamiltonian_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_spin_molecular_hamiltonian_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_spin_molecular_hamiltonian_mpo failed";
-	}
 
 	// number of spin-endowed lattice sites (spatial orbitals)
 	const int nsites = 4;
@@ -517,11 +517,11 @@ char* test_spin_molecular_hamiltonian_mpo()
 		delete_dense_tensor(&tkin);
 	}
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -529,17 +529,17 @@ char* test_spin_molecular_hamiltonian_mpo()
 
 char* test_quadratic_fermionic_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_quadratic_fermionic_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_quadratic_fermionic_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_quadratic_fermionic_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_quadratic_fermionic_mpo failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 7;
@@ -600,11 +600,11 @@ char* test_quadratic_fermionic_mpo()
 	delete_dense_tensor(&quadratic_fermionic_mat_ref);
 	delete_mpo(&quadratic_fermionic_mpo);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -612,17 +612,17 @@ char* test_quadratic_fermionic_mpo()
 
 char* test_quadratic_spin_fermionic_mpo()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_quadratic_spin_fermionic_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_quadratic_spin_fermionic_mpo failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_quadratic_spin_fermionic_mpo.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_quadratic_spin_fermionic_mpo failed";
-	}
 
 	// number of spin-endowed lattice sites
 	const int nsites = 3;
@@ -689,11 +689,11 @@ char* test_quadratic_spin_fermionic_mpo()
 	ct_free(coeffa);
 	ct_free(coeffc);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }

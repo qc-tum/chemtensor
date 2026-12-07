@@ -2,6 +2,7 @@
 #include "mlip_embedding.h"
 #include "aligned_memory.h"
 #include "hdf5_util.h"
+#include "hdf5_tensor_util.h"
 
 
 #define ARRLEN(a) (sizeof(a) / sizeof(a[0]))
@@ -13,6 +14,13 @@ char* test_mlip_interaction_first_layer()
 	if (file < 0) {
 		return "'H5Fopen' in test_mlip_interaction_first_layer failed";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+	#endif
 
 	// model parameters
 	struct mlip_model_parameters params = {
@@ -66,9 +74,9 @@ char* test_mlip_interaction_first_layer()
 			return "obtaining dimensions of node transformation weight matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &model.layers[0].node_linear);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &model.layers[0].node_linear);
 		// read values from disk
-		if (read_hdf5_dataset(file, "node_linear_weight", H5T_NATIVE_DOUBLE, model.layers[0].node_linear.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "node_linear_weight", &model.layers[0].node_linear) < 0) {
 			return "reading node transformation weight matrix from disk failed";
 		}
 	}
@@ -97,9 +105,9 @@ char* test_mlip_interaction_first_layer()
 					return "obtaining dimensions of radial MLP weight matrix failed";
 				}
 				const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-				allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &model.layers[0].radial_mlp.layers[i].weight);
+				allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &model.layers[0].radial_mlp.layers[i].weight);
 				// read values from disk
-				if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, model.layers[0].radial_mlp.layers[i].weight.data) < 0) {
+				if (read_hdf5_dense_tensor_data(file, varname, &model.layers[0].radial_mlp.layers[i].weight) < 0) {
 					return "reading radial MLP weight matrix from disk failed";
 				}
 			}
@@ -165,7 +173,7 @@ char* test_mlip_interaction_first_layer()
 		const int ndim_auxiliary = 1;
 
 		struct su2_tensor* atomic_base_linear = &model.layers[0].atomic_base_linear;
-		allocate_su2_tensor(CT_DOUBLE_REAL, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, atomic_base_linear);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, ndim_logical, ndim_auxiliary, &tree, outer_irreps, dim_degen, atomic_base_linear);
 		assert(atomic_base_linear->charge_sectors.nsec == 3);
 
 		for (int c = 0; c < atomic_base_linear->charge_sectors.nsec; c++)
@@ -181,7 +189,7 @@ char* test_mlip_interaction_first_layer()
 				return "atomic base linear transformation weight block has incompatible dimension";
 			}
 			// read values from disk
-			if (read_hdf5_dataset(file, varname, H5T_NATIVE_DOUBLE, atomic_base_linear->degensors[c]->data) < 0) {
+			if (read_hdf5_dense_tensor_data(file, varname, atomic_base_linear->degensors[c]) < 0) {
 				return "reading atomic base linear transformation weight block from disk failed";
 			}
 		}
@@ -204,9 +212,9 @@ char* test_mlip_interaction_first_layer()
 			return "obtaining dimensions of node embedding matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &embedding.node);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &embedding.node);
 		// read values from disk
-		if (read_hdf5_dataset(file, "node_embedding", H5T_NATIVE_DOUBLE, embedding.node.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "node_embedding", &embedding.node) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -217,9 +225,9 @@ char* test_mlip_interaction_first_layer()
 			return "obtaining dimensions of radial embedding matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &embedding.radial);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &embedding.radial);
 		// read values from disk
-		if (read_hdf5_dataset(file, "radial_embedding", H5T_NATIVE_DOUBLE, embedding.radial.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "radial_embedding", &embedding.radial) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -230,9 +238,9 @@ char* test_mlip_interaction_first_layer()
 			return "obtaining dimensions of angular embedding matrix failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &embedding.angular);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &embedding.angular);
 		// read values from disk
-		if (read_hdf5_dataset(file, "angular_embedding", H5T_NATIVE_DOUBLE, embedding.angular.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "angular_embedding", &embedding.angular) < 0) {
 			return "reading matrix entries from disk failed";
 		}
 	}
@@ -263,9 +271,9 @@ char* test_mlip_interaction_first_layer()
 			return "obtaining dimensions of atomic base tensor failed";
 		}
 		const ct_long dim[2] = { dim_hsize[0], dim_hsize[1] };
-		allocate_dense_tensor(CT_DOUBLE_REAL, 2, dim, &atomic_base_ref);
+		allocate_dense_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_REAL, 2, dim, &atomic_base_ref);
 		// read values from disk
-		if (read_hdf5_dataset(file, "atomic_base", H5T_NATIVE_DOUBLE, atomic_base_ref.data) < 0) {
+		if (read_hdf5_dense_tensor_data(file, "atomic_base", &atomic_base_ref) < 0) {
 			return "reading atomic base tensor from disk failed";
 		}
 	}
@@ -279,6 +287,10 @@ char* test_mlip_interaction_first_layer()
 	delete_dense_tensor(&atomic_base);
 	delete_mlip_embedding(&embedding);
 	delete_mlip_model(&model);
+
+	#ifdef CT_ENABLE_GPU
+	mojo_gpu_destroy_context(ctx);
+	#endif
 
 	H5Fclose(file);
 

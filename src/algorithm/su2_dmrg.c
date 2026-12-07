@@ -283,7 +283,7 @@ int su2_dmrg_singlesite(const struct su2_mpo* hamiltonian, const struct su2_dmrg
 	struct su2_tensor* lblocks = ct_malloc(nsites * sizeof(struct su2_tensor));
 	struct su2_tensor* rblocks = ct_malloc(nsites * sizeof(struct su2_tensor));
 	su2_compute_right_operator_blocks(psi, psi, hamiltonian, rblocks);
-	su2_create_dummy_operator_block_left(hamiltonian->a[0].dtype, &lblocks[0]);
+	su2_create_dummy_operator_block_left(CT_GPU_CTX_ARG(hamiltonian->a[0].ctx) hamiltonian->a[0].dtype, &lblocks[0]);
 	for (int i = 1; i < nsites; i++) {
 		copy_su2_tensor(&lblocks[0], &lblocks[i]);
 	}
@@ -473,7 +473,7 @@ int su2_dmrg_twosite(const struct su2_mpo* hamiltonian, const struct su2_dmrg_tw
 	struct su2_tensor* lblocks = ct_malloc(nsites * sizeof(struct su2_tensor));
 	struct su2_tensor* rblocks = ct_malloc(nsites * sizeof(struct su2_tensor));
 	su2_compute_right_operator_blocks(psi, psi, hamiltonian, rblocks);
-	su2_create_dummy_operator_block_left(hamiltonian->a[0].dtype, &lblocks[0]);
+	su2_create_dummy_operator_block_left(CT_GPU_CTX_ARG(hamiltonian->a[0].ctx) hamiltonian->a[0].dtype, &lblocks[0]);
 	for (int i = 1; i < nsites; i++) {
 		copy_su2_tensor(&lblocks[0], &lblocks[i]);
 	}

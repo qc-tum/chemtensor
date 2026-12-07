@@ -145,17 +145,17 @@ static inline int read_quantum_numbers(const hid_t file, const char* varname, ct
 
 char* test_bug_flow_update_basis_leaf()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_bug_flow_update_basis_leaf.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_bug_flow_update_basis_leaf failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_bug_flow_update_basis_leaf.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_bug_flow_update_basis_leaf failed";
-	}
 
 	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
@@ -503,12 +503,12 @@ char* test_bug_flow_update_basis_leaf()
 	ct_free(qbond_state_base);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_dcomplex_id);
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Tclose(hdf5_dcomplex_id);
+	H5Fclose(file);
 
 	return 0;
 }
@@ -516,17 +516,17 @@ char* test_bug_flow_update_basis_leaf()
 
 char* test_bug_flow_update_connecting_tensor()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_bug_flow_update_connecting_tensor.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_bug_flow_update_connecting_tensor failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_bug_flow_update_connecting_tensor.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_bug_flow_update_connecting_tensor failed";
-	}
 
 	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
@@ -814,12 +814,12 @@ char* test_bug_flow_update_connecting_tensor()
 	ct_free(qbond12_state);
 	ct_free(qsite);
 
-	H5Tclose(hdf5_dcomplex_id);
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Tclose(hdf5_dcomplex_id);
+	H5Fclose(file);
 
 	return 0;
 }
@@ -827,17 +827,17 @@ char* test_bug_flow_update_connecting_tensor()
 
 char* test_bug_tree_time_step()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_bug_tree_time_step.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_bug_tree_time_step failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_bug_tree_time_step.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_bug_tree_time_step failed";
-	}
 
 	const hid_t hdf5_dcomplex_id = construct_hdf5_double_complex_dtype(false);
 
@@ -1046,12 +1046,12 @@ char* test_bug_tree_time_step()
 	delete_ttns(&state);
 	delete_ttno(&hamiltonian);
 
-	H5Tclose(hdf5_dcomplex_id);
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Tclose(hdf5_dcomplex_id);
+	H5Fclose(file);
 
 	return 0;
 }

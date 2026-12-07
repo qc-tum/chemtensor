@@ -10,17 +10,17 @@
 
 char* test_mpo_from_assembly()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_mpo_from_assembly.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_mpo_from_assembly failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_mpo_from_assembly.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_mpo_from_assembly failed";
-	}
 
 	// number of lattice sites
 	const int nsites = 5;
@@ -190,11 +190,11 @@ char* test_mpo_from_assembly()
 	}
 	ct_free(opmap);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }

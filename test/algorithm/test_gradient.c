@@ -59,17 +59,17 @@ static void mpo_inner_product_wrapper(const scomplex* restrict x, void* p, scomp
 
 char* test_operator_average_coefficient_gradient()
 {
+	hid_t file = H5Fopen("../test/algorithm/data/test_operator_average_coefficient_gradient.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_operator_average_coefficient_gradient failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/algorithm/data/test_operator_average_coefficient_gradient.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_operator_average_coefficient_gradient failed";
-	}
 
 	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
 
@@ -316,12 +316,12 @@ char* test_operator_average_coefficient_gradient()
 	ct_free(qbonds_chi);
 	ct_free(qbonds_psi);
 
-	H5Tclose(hdf5_scomplex_id);
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Tclose(hdf5_scomplex_id);
+	H5Fclose(file);
 
 	return 0;
 }

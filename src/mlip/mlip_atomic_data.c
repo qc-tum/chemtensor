@@ -22,9 +22,16 @@ void mlip_atomic_data_from_configuration(const struct atomic_configuration* conf
 	{
 		// using same data type for node attributes as for atomic positions
 		const ct_long dim_node_attrs[2] = { data->positions.dim[0], params->num_species };
-		allocate_zero_dense_tensor(data->positions.dtype, 2, dim_node_attrs, &data->node_attrs);
+		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(data->positions.ctx) data->positions.dtype, 2, dim_node_attrs, &data->node_attrs);
 
 		const size_t dtype_size = sizeof_numeric_type(data->node_attrs.dtype);
+
+		// entries of the node attributes in host memory (uploaded to GPU memory afterwards if GPU support is enabled)
+		#ifndef CT_ENABLE_GPU
+		void* node_attrs_data = data->node_attrs.data;
+		#else
+		void* node_attrs_data = ct_calloc(dense_tensor_num_elements(&data->node_attrs), dtype_size);
+		#endif
 
 		for (ct_long i = 0; i < data->node_attrs.dim[0]; i++)
 		{
@@ -39,9 +46,22 @@ void mlip_atomic_data_from_configuration(const struct atomic_configuration* conf
 
 			// store a single 1 entry
 			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
-			memcpy((int8_t*)data->node_attrs.data + (i * data->node_attrs.dim[1] + j) * dtype_size, numeric_one(data->node_attrs.dtype), dtype_size);
+			memcpy((int8_t*)node_attrs_data + (i * data->node_attrs.dim[1] + j) * dtype_size, numeric_one(data->node_attrs.dtype), dtype_size);
 		}
+
+		#ifdef CT_ENABLE_GPU
+		dense_tensor_copy_from_host(node_attrs_data, &data->node_attrs);
+		ct_free(node_attrs_data);
+		#endif
 	}
+
+	// atomic positions in host memory (downloaded from GPU memory if GPU support is enabled)
+	#ifndef CT_ENABLE_GPU
+	const void* pos_data = data->positions.data;
+	#else
+	void* pos_data = ct_malloc(dense_tensor_num_elements(&data->positions) * sizeof_numeric_type(data->positions.dtype));
+	dense_tensor_copy_to_host(&data->positions, pos_data);
+	#endif
 
 	// neighborhood graph
 	data->neighbors.num_nodes = (int)data->positions.dim[0];
@@ -70,7 +90,7 @@ void mlip_atomic_data_from_configuration(const struct atomic_configuration* conf
 		{
 			for (int j = i + 1; j < data->neighbors.num_nodes; j++)
 			{
-				const float* pos = data->positions.data;
+				const float* pos = pos_data;
 				const float vec[3] = {
 					pos[3*j    ] - pos[3*i    ],
 					pos[3*j + 1] - pos[3*i + 1],
@@ -89,7 +109,7 @@ void mlip_atomic_data_from_configuration(const struct atomic_configuration* conf
 			assert(data->positions.dtype == CT_DOUBLE_REAL);
 			for (int j = i + 1; j < data->neighbors.num_nodes; j++)
 			{
-				const double* pos = data->positions.data;
+				const double* pos = pos_data;
 				const double vec[3] = {
 					pos[3*j    ] - pos[3*i    ],
 					pos[3*j + 1] - pos[3*i + 1],
@@ -109,6 +129,10 @@ void mlip_atomic_data_from_configuration(const struct atomic_configuration* conf
 		ct_free(neighs_i);
 	}
 	assert(abstract_graph_is_consistent(&data->neighbors));
+
+	#ifdef CT_ENABLE_GPU
+	ct_free(pos_data);
+	#endif
 }
 
 

@@ -26,7 +26,7 @@ void allocate_empty_su2_mps(const int nsites, struct su2_mps* mps)
 ///
 /// \brief Allocate memory for an SU(2) symmetric matrix product state.
 ///
-void allocate_su2_mps(
+void allocate_su2_mps(CT_GPU_CTX_PARAM(ctx)
 	const enum numeric_type dtype, const int nsites,
 	const struct su2_irreducible_list* restrict site_irreps, const ct_long* restrict site_dim_degen,
 	const struct su2_irreducible_list* restrict bond_irreps, const ct_long** restrict bond_dim_degen,
@@ -57,7 +57,7 @@ void allocate_su2_mps(
 		// degeneracy dimensions, indexed by 'j' quantum numbers
 		const ct_long* dim_degen[3] = { bond_dim_degen[l], site_dim_degen, bond_dim_degen[l + 1] };
 
-		allocate_su2_tensor(dtype, 3, 0, &tree, outer_irreps, dim_degen, &mps->a[l]);
+		allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) dtype, 3, 0, &tree, outer_irreps, dim_degen, &mps->a[l]);
 		assert(su2_tensor_is_consistent(&mps->a[l]));
 
 		if (mps->a[l].charge_sectors.nsec == 0) {
@@ -86,7 +86,7 @@ void delete_su2_mps(struct su2_mps* mps)
 ///
 /// \brief Construct an SU(2) matrix product state with random normal degeneracy tensor entries.
 ///
-void construct_random_su2_mps(
+void construct_random_su2_mps(CT_GPU_CTX_PARAM(ctx)
 	const enum numeric_type dtype, const int nsites,
 	const struct su2_irreducible_list* site_irreps, const ct_long* site_dim_degen, const qnumber irrep_sector,
 	const qnumber max_bond_irrep, const ct_long max_bond_dim_degen,
@@ -162,7 +162,7 @@ void construct_random_su2_mps(
 		}
 	}
 
-	allocate_su2_mps(dtype, nsites, site_irreps, site_dim_degen, bond_irreps, (const ct_long**)bond_dim_degen, mps);
+	allocate_su2_mps(CT_GPU_CTX_ARG(ctx) dtype, nsites, site_irreps, site_dim_degen, bond_irreps, (const ct_long**)bond_dim_degen, mps);
 
 	for (int l = 0; l < nsites + 1; l++)
 	{
@@ -384,13 +384,13 @@ void su2_mps_create_dummy_head_tensor(const struct su2_tensor* restrict a0, stru
 	const ct_long site_dim_degen[1] = { 1 };
 	const ct_long* dim_degen[] = { a0->dim_degen[0], site_dim_degen, a0->dim_degen[0] };
 
-	allocate_su2_tensor(a0->dtype, 3, 0, &tree, outer_irreps, dim_degen, a_head);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(a0->ctx) a0->dtype, 3, 0, &tree, outer_irreps, dim_degen, a_head);
 	assert(su2_tensor_is_consistent(a_head));
 
 	// set single entry of degeneracy tensor to 1
 	assert(a_head->charge_sectors.nsec == 1);
 	assert(dense_tensor_num_elements(a_head->degensors[0]) == 1);
-	memcpy(a_head->degensors[0]->data, numeric_one(a_head->degensors[0]->dtype), sizeof_numeric_type(a_head->degensors[0]->dtype));
+	dense_tensor_copy_from_host(numeric_one(a_head->degensors[0]->dtype), a_head->degensors[0]);
 }
 
 
@@ -432,13 +432,13 @@ void su2_mps_create_dummy_tail_tensor(const struct su2_tensor* restrict al, stru
 	const ct_long site_dim_degen[1] = { 1 };
 	const ct_long* dim_degen[] = { al->dim_degen[2], site_dim_degen, al->dim_degen[2] };
 
-	allocate_su2_tensor(al->dtype, 3, 0, &tree, outer_irreps, dim_degen, a_tail);
+	allocate_su2_tensor(CT_GPU_CTX_ARG(al->ctx) al->dtype, 3, 0, &tree, outer_irreps, dim_degen, a_tail);
 	assert(su2_tensor_is_consistent(a_tail));
 
 	// set single entry of degeneracy tensor to 1
 	assert(a_tail->charge_sectors.nsec == 1);
 	assert(dense_tensor_num_elements(a_tail->degensors[0]) == 1);
-	memcpy(a_tail->degensors[0]->data, numeric_one(a_tail->degensors[0]->dtype), sizeof_numeric_type(a_tail->degensors[0]->dtype));
+	dense_tensor_copy_from_host(numeric_one(a_tail->degensors[0]->dtype), a_tail->degensors[0]);
 }
 
 
@@ -474,22 +474,30 @@ double su2_mps_orthonormalize_qr(struct su2_mps* mps, const enum su2_mps_orthono
 		{
 			case CT_SINGLE_REAL:
 			{
-				norm = *((float*)a_tail.degensors[0]->data);
+				float value;
+				dense_tensor_copy_to_host(a_tail.degensors[0], &value);
+				norm = value;
 				break;
 			}
 			case CT_DOUBLE_REAL:
 			{
-				norm = *((double*)a_tail.degensors[0]->data);
+				double value;
+				dense_tensor_copy_to_host(a_tail.degensors[0], &value);
+				norm = value;
 				break;
 			}
 			case CT_SINGLE_COMPLEX:
 			{
-				norm = crealf(*((scomplex*)a_tail.degensors[0]->data));
+				scomplex value;
+				dense_tensor_copy_to_host(a_tail.degensors[0], &value);
+				norm = crealf(value);
 				break;
 			}
 			case CT_DOUBLE_COMPLEX:
 			{
-				norm = creal(*((dcomplex*)a_tail.degensors[0]->data));
+				dcomplex value;
+				dense_tensor_copy_to_host(a_tail.degensors[0], &value);
+				norm = creal(value);
 				break;
 			}
 			default:
@@ -534,22 +542,30 @@ double su2_mps_orthonormalize_qr(struct su2_mps* mps, const enum su2_mps_orthono
 		{
 			case CT_SINGLE_REAL:
 			{
-				norm = *((float*)a_head.degensors[0]->data);
+				float value;
+				dense_tensor_copy_to_host(a_head.degensors[0], &value);
+				norm = value;
 				break;
 			}
 			case CT_DOUBLE_REAL:
 			{
-				norm = *((double*)a_head.degensors[0]->data);
+				double value;
+				dense_tensor_copy_to_host(a_head.degensors[0], &value);
+				norm = value;
 				break;
 			}
 			case CT_SINGLE_COMPLEX:
 			{
-				norm = crealf(*((scomplex*)a_head.degensors[0]->data));
+				scomplex value;
+				dense_tensor_copy_to_host(a_head.degensors[0], &value);
+				norm = crealf(value);
 				break;
 			}
 			case CT_DOUBLE_COMPLEX:
 			{
-				norm = creal(*((dcomplex*)a_head.degensors[0]->data));
+				dcomplex value;
+				dense_tensor_copy_to_host(a_head.degensors[0], &value);
+				norm = creal(value);
 				break;
 			}
 			default:

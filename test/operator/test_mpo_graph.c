@@ -7,17 +7,17 @@
 
 char* test_mpo_graph_from_opchains_basic()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_mpo_graph_from_opchains_basic.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_mpo_graph_from_opchains_basic failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_mpo_graph_from_opchains_basic.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_mpo_graph_from_opchains_basic failed";
-	}
 
 	// local physical dimension
 	const ct_long d = 3;
@@ -138,11 +138,11 @@ char* test_mpo_graph_from_opchains_basic()
 	ct_free(opmap);
 	delete_mpo_graph(&mpo_graph);
 
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Fclose(file);
 
 	return 0;
 }
@@ -150,17 +150,17 @@ char* test_mpo_graph_from_opchains_basic()
 
 char* test_mpo_graph_from_opchains_advanced()
 {
+	hid_t file = H5Fopen("../test/operator/data/test_mpo_graph_from_opchains_advanced.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		return "'H5Fopen' in test_mpo_graph_from_opchains_advanced failed";
+	}
+
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_context* ctx = mojo_gpu_create_context();
 	if (ctx == NULL) {
 		return "creating GPU context failed";
 	}
 	#endif
-
-	hid_t file = H5Fopen("../test/operator/data/test_mpo_graph_from_opchains_advanced.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file < 0) {
-		return "'H5Fopen' in test_mpo_graph_from_opchains_advanced failed";
-	}
 
 	const hid_t hdf5_scomplex_id = construct_hdf5_single_complex_dtype(false);
 
@@ -280,12 +280,12 @@ char* test_mpo_graph_from_opchains_advanced()
 	ct_free(chains);
 	delete_mpo_graph(&mpo_graph);
 
-	H5Tclose(hdf5_scomplex_id);
-	H5Fclose(file);
-
 	#ifdef CT_ENABLE_GPU
 	mojo_gpu_destroy_context(ctx);
 	#endif
+
+	H5Tclose(hdf5_scomplex_id);
+	H5Fclose(file);
 
 	return 0;
 }
