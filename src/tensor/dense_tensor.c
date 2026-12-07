@@ -3283,8 +3283,10 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 
 	const ct_long m = a->dim[0];
 	const ct_long n = a->dim[1];
+	#if !defined(NDEBUG) || defined(CT_ENABLE_GPU)
 	const ct_long k = lmin(m, n);
 	const ct_long l = (mode == QR_REDUCED ? k : m);
+	#endif
 
 	assert(q->dim[0] == m);
 	assert(q->dim[1] == l);
@@ -3793,8 +3795,10 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 
 	const ct_long m = a->dim[0];
 	const ct_long n = a->dim[1];
+	#if !defined(NDEBUG) || defined(CT_ENABLE_GPU)
 	const ct_long k = lmin(m, n);
 	const ct_long l = (mode == QR_REDUCED ? k : n);
+	#endif
 
 	assert(r->dim[0] == m);
 	assert(r->dim[1] == l);
@@ -4671,7 +4675,9 @@ int dense_tensor_svd_fill(const struct dense_tensor* restrict a, struct dense_te
 
 	const ct_long m = a->dim[0];
 	const ct_long n = a->dim[1];
+	#if !defined(NDEBUG) || defined(CT_ENABLE_GPU)
 	const ct_long k = lmin(m, n);
+	#endif
 
 	assert( u->dim[0] == m);
 	assert( u->dim[1] == k);

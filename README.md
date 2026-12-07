@@ -6,7 +6,8 @@ ChemTensor
 
 Tensor network algorithms for chemical systems.
 
-This library is written in C, offering a Python 3 interface for more straightforward accessibility.
+ChemTensor is written in C, offering a Python 3 interface for more straightforward accessibility.
+Optional GPU support is provided by a linear algebra library written in the [Mojo](https://mojolang.org) programming language.
 
 Documentation is available at [chemtensor.readthedocs.io](https://chemtensor.readthedocs.io).
 
@@ -29,6 +30,7 @@ Features
 - Tensor hypercontraction form of molecular Hamiltonians
 - Tree tensor network topologies
 - Basis-Update and Galerkin (BUG) rank-adaptive time integration
+- Optional GPU acceleration (preliminary)
 
 
 Installation
@@ -64,6 +66,13 @@ python3 -m build . --wheel
 pip3 install dist/chemtensor-...whl
 ```
 The first line should run `cmake` in the background and create a Python "wheel" (.whl file) in the `dist/` subfolder. This package file can then be installed locally via the second line.
+
+GPU support (preliminary) requires the [Mojo](https://mojolang.org) compiler and is disabled by default. For the `cmake` build, enable it via `cmake -DENABLE_CHEMTENSOR_GPU=ON ../`. For the Python package, set the environment variable `CHEMTENSOR_ENABLE_GPU=ON` during the build, e.g.,
+```bash
+CHEMTENSOR_ENABLE_GPU=ON python3 -m build . --wheel
+pip3 install dist/chemtensor-...whl
+```
+If the Mojo compiler is not found automatically, specify its path via the environment variable `MOJO_EXECUTABLE` (or the `cmake` option `-DMOJO_EXECUTABLE=...`). The optional `[gpu]` dependency installs the Mojo runtime libraries, whose version must match the Mojo compiler used for the build.
 
 
 Coding style conventions

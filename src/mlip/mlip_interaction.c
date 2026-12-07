@@ -131,7 +131,7 @@ void mlip_interaction_first_layer(const struct mlip_embedding* embedding, const 
 	#else
 
 	// the GPU kernel overwrites all entries of 'phi_sum'
-	allocate_dense_tensor(embedding->node.ctx, embedding->node.dtype, 2, dim_phi_sum, &phi_sum);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(embedding->node.ctx) embedding->node.dtype, 2, dim_phi_sum, &phi_sum);
 	{
 		// incoming edges of each node in compressed sparse row format, listed in the order of the edges
 		// (such that the contributions are accumulated in the same order as on the CPU)

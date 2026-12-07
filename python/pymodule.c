@@ -240,6 +240,32 @@ static inline int warn_complex_to_real_cast(const enum numeric_type src_dtype, c
 
 
 //________________________________________________________________________________________________________________________
+//
+
+
+#ifdef CT_ENABLE_GPU
+
+/// \brief Global GPU context used by the Python interface.
+static mojo_gpu_context* global_gpu_ctx = NULL;
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Destroy the global GPU context of the Python interface (registered via 'Py_AtExit').
+///
+static void destroy_global_gpu_ctx(void)
+{
+	if (global_gpu_ctx != NULL)
+	{
+		mojo_gpu_destroy_context(global_gpu_ctx);
+		global_gpu_ctx = NULL;
+	}
+}
+
+#endif
+
+
+//________________________________________________________________________________________________________________________
 ///
 /// \brief Python MPS object.
 ///
@@ -365,7 +391,12 @@ static PyObject* PyMPS_to_statevector(PyMPSObject* self, PyObject* Py_UNUSED(arg
 		PyErr_SetString(PyExc_RuntimeError, "error creating NumPy vector");
 		return NULL;
 	}
-	memcpy(PyArray_DATA(py_v), v.data, dense_tensor_num_elements(&v) * sizeof_numeric_type(v.dtype));
+	if (dense_tensor_copy_to_host(&v, PyArray_DATA(py_v)) < 0) {
+		delete_dense_tensor(&v);
+		Py_DECREF(py_v);
+		PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+		return NULL;
+	}
 
 	delete_dense_tensor(&v);
 
@@ -505,7 +536,13 @@ static PyObject* PyMPS_a(PyMPSObject* self, void* Py_UNUSED(closure))
 			PyErr_SetString(PyExc_RuntimeError, "error creating NumPy array");
 			return NULL;
 		}
-		memcpy(PyArray_DATA(py_ai), ai.data, dense_tensor_num_elements(&ai) * sizeof_numeric_type(ai.dtype));
+		if (dense_tensor_copy_to_host(&ai, PyArray_DATA(py_ai)) < 0) {
+			delete_dense_tensor(&ai);
+			Py_DECREF(py_ai);
+			Py_DECREF(list);
+			PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+			return NULL;
+		}
 
 		delete_dense_tensor(&ai);
 
@@ -981,7 +1018,12 @@ static PyObject* PyMPO_to_matrix(PyMPOObject* self, PyObject* Py_UNUSED(args))
 		PyErr_SetString(PyExc_RuntimeError, "error creating NumPy matrix");
 		return NULL;
 	}
-	memcpy(PyArray_DATA(py_mat), mat.data, dense_tensor_num_elements(&mat) * sizeof_numeric_type(mat.dtype));
+	if (dense_tensor_copy_to_host(&mat, PyArray_DATA(py_mat)) < 0) {
+		delete_dense_tensor(&mat);
+		Py_DECREF(py_mat);
+		PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+		return NULL;
+	}
 
 	delete_dense_tensor(&mat);
 
@@ -1121,7 +1163,13 @@ static PyObject* PyMPO_a(PyMPOObject* self, void* Py_UNUSED(closure))
 			PyErr_SetString(PyExc_RuntimeError, "error creating NumPy array");
 			return NULL;
 		}
-		memcpy(PyArray_DATA(py_ai), ai.data, dense_tensor_num_elements(&ai) * sizeof_numeric_type(ai.dtype));
+		if (dense_tensor_copy_to_host(&ai, PyArray_DATA(py_ai)) < 0) {
+			delete_dense_tensor(&ai);
+			Py_DECREF(py_ai);
+			Py_DECREF(list);
+			PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+			return NULL;
+		}
 
 		delete_dense_tensor(&ai);
 
@@ -1555,7 +1603,12 @@ static PyObject* PyTTNS_to_statevector(PyTTNSObject* self, PyObject* Py_UNUSED(a
 		PyErr_SetString(PyExc_RuntimeError, "error creating NumPy vector");
 		return NULL;
 	}
-	memcpy(PyArray_DATA(py_v), v.data, dense_tensor_num_elements(&v) * sizeof_numeric_type(v.dtype));
+	if (dense_tensor_copy_to_host(&v, PyArray_DATA(py_v)) < 0) {
+		delete_dense_tensor(&v);
+		Py_DECREF(py_v);
+		PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+		return NULL;
+	}
 
 	delete_dense_tensor(&v);
 
@@ -1697,7 +1750,13 @@ static PyObject* PyTTNS_a(PyTTNSObject* self, void* Py_UNUSED(closure))
 			PyErr_SetString(PyExc_RuntimeError, "error creating NumPy array");
 			return NULL;
 		}
-		memcpy(PyArray_DATA(py_ai), ai.data, dense_tensor_num_elements(&ai) * sizeof_numeric_type(ai.dtype));
+		if (dense_tensor_copy_to_host(&ai, PyArray_DATA(py_ai)) < 0) {
+			delete_dense_tensor(&ai);
+			Py_DECREF(py_ai);
+			Py_DECREF(list);
+			PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+			return NULL;
+		}
 
 		delete_dense_tensor(&ai);
 
@@ -1982,7 +2041,13 @@ static PyObject* PyTTNO_to_matrix(PyTTNOObject* self, PyObject* Py_UNUSED(args))
 		PyErr_SetString(PyExc_RuntimeError, "error creating NumPy matrix");
 		return NULL;
 	}
-	memcpy(PyArray_DATA(py_mat), mat.data, dense_tensor_num_elements(&mat) * sizeof_numeric_type(mat.dtype));
+	if (dense_tensor_copy_to_host(&mat, PyArray_DATA(py_mat)) < 0) {
+		delete_dense_tensor(&mat);
+		Py_DECREF(py_mat);
+		ct_free(dims);
+		PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+		return NULL;
+	}
 
 	ct_free(dims);
 	delete_dense_tensor(&mat);
@@ -2132,7 +2197,13 @@ static PyObject* PyTTNO_a(PyTTNOObject* self, void* Py_UNUSED(closure))
 			PyErr_SetString(PyExc_RuntimeError, "error creating NumPy array");
 			return NULL;
 		}
-		memcpy(PyArray_DATA(py_ai), ai.data, dense_tensor_num_elements(&ai) * sizeof_numeric_type(ai.dtype));
+		if (dense_tensor_copy_to_host(&ai, PyArray_DATA(py_ai)) < 0) {
+			delete_dense_tensor(&ai);
+			Py_DECREF(py_ai);
+			Py_DECREF(list);
+			PyErr_SetString(PyExc_RuntimeError, "error copying tensor entries to host memory");
+			return NULL;
+		}
 
 		delete_dense_tensor(&ai);
 
@@ -2475,7 +2546,7 @@ static PyObject* Py_construct_random_mps(PyObject* Py_UNUSED(self), PyObject* ar
 		return NULL;
 	}
 	// actually construct the random MPS
-	construct_random_mps(dtype, nsites, d, symm, qsite, qnum_sector, max_vdim, &rng_state, &py_psi->mps);
+	construct_random_mps(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, nsites, d, symm, qsite, qnum_sector, max_vdim, &rng_state, &py_psi->mps);
 
 	if (normalize)
 	{
@@ -2682,7 +2753,7 @@ static PyObject* Py_construct_random_ttns(PyObject* Py_UNUSED(self), PyObject* a
 		return NULL;
 	}
 	// actually construct the random TTNS
-	construct_random_ttns(dtype, nsites_physical, &topology, d, symm, (const qnumber**)qsite, qnum_sector, max_vdim, &rng_state, &py_psi->ttns);
+	construct_random_ttns(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, nsites_physical, &topology, d, symm, (const qnumber**)qsite, qnum_sector, max_vdim, &rng_state, &py_psi->ttns);
 
 	for (int l = 0; l < topology.num_nodes; l++) {
 		ct_free(qsite[l]);
@@ -2745,7 +2816,7 @@ static PyObject* Py_construct_ising_1d_mpo(PyObject* Py_UNUSED(self), PyObject* 
 	}
 
 	// actually construct the assembly and MPO
-	construct_ising_1d_mpo_assembly(nsites, J, h, g, &py_mpo->assembly);
+	construct_ising_1d_mpo_assembly(CT_GPU_CTX_ARG(global_gpu_ctx) nsites, J, h, g, &py_mpo->assembly);
 	mpo_from_assembly(&py_mpo->assembly, &py_mpo->mpo);
 
 	return (PyObject*)py_mpo;
@@ -2778,7 +2849,7 @@ static PyObject* Py_construct_heisenberg_xxz_1d_mpo(PyObject* Py_UNUSED(self), P
 	}
 
 	// actually construct the assembly and MPO
-	construct_heisenberg_xxz_1d_mpo_assembly(nsites, J, D, h, &py_mpo->assembly);
+	construct_heisenberg_xxz_1d_mpo_assembly(CT_GPU_CTX_ARG(global_gpu_ctx) nsites, J, D, h, &py_mpo->assembly);
 	mpo_from_assembly(&py_mpo->assembly, &py_mpo->mpo);
 
 	return (PyObject*)py_mpo;
@@ -2813,7 +2884,7 @@ static PyObject* Py_construct_bose_hubbard_1d_mpo(PyObject* Py_UNUSED(self), PyO
 	}
 
 	// actually construct the assembly and MPO
-	construct_bose_hubbard_1d_mpo_assembly(nsites, d, t, u, mu, &py_mpo->assembly);
+	construct_bose_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(global_gpu_ctx) nsites, d, t, u, mu, &py_mpo->assembly);
 	mpo_from_assembly(&py_mpo->assembly, &py_mpo->mpo);
 
 	return (PyObject*)py_mpo;
@@ -2846,7 +2917,7 @@ static PyObject* Py_construct_fermi_hubbard_1d_mpo(PyObject* Py_UNUSED(self), Py
 	}
 
 	// actually construct the assembly and MPO
-	construct_fermi_hubbard_1d_mpo_assembly(nsites, t, u, mu, &py_mpo->assembly);
+	construct_fermi_hubbard_1d_mpo_assembly(CT_GPU_CTX_ARG(global_gpu_ctx) nsites, t, u, mu, &py_mpo->assembly);
 	mpo_from_assembly(&py_mpo->assembly, &py_mpo->mpo);
 
 	return (PyObject*)py_mpo;
@@ -2939,22 +3010,41 @@ static PyObject* Py_construct_molecular_hamiltonian_mpo(PyObject* Py_UNUSED(self
 
 	const ct_long nsites = (ct_long)PyArray_DIM(py_tkin, 0);
 	ct_long dim_tkin[2] = { nsites, nsites };
+	ct_long dim_vint[4] = { nsites, nsites, nsites, nsites };
+	#ifndef CT_ENABLE_GPU
 	struct dense_tensor tkin = {
 		.data  = PyArray_DATA(py_tkin),
 		.dim   = dim_tkin,
 		.dtype = dtype,
 		.ndim  = 2,
 	};
-	ct_long dim_vint[4] = { nsites, nsites, nsites, nsites };
 	struct dense_tensor vint = {
 		.data  = PyArray_DATA(py_vint),
 		.dim   = dim_vint,
 		.dtype = dtype,
 		.ndim  = 4,
 	};
+	#else
+	// upload coefficients to GPU memory
+	struct dense_tensor tkin;
+	struct dense_tensor vint;
+	allocate_dense_tensor(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, 2, dim_tkin, &tkin);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, 4, dim_vint, &vint);
+	if (dense_tensor_copy_from_host(PyArray_DATA(py_tkin), &tkin) < 0 ||
+	    dense_tensor_copy_from_host(PyArray_DATA(py_vint), &vint) < 0) {
+		delete_dense_tensor(&vint);
+		delete_dense_tensor(&tkin);
+		PyErr_SetString(PyExc_RuntimeError, "error copying 'tkin' and 'vint' to GPU memory");
+		return NULL;
+	}
+	#endif
 
 	PyMPOObject* py_mpo = (PyMPOObject*)PyMPO_new(&PyMPOType, NULL, NULL);
 	if (py_mpo == NULL) {
+		#ifdef CT_ENABLE_GPU
+		delete_dense_tensor(&vint);
+		delete_dense_tensor(&tkin);
+		#endif
 		PyErr_SetString(PyExc_RuntimeError, "error creating PyMPO object");
 		return NULL;
 	}
@@ -2962,6 +3052,11 @@ static PyObject* Py_construct_molecular_hamiltonian_mpo(PyObject* Py_UNUSED(self
 	// actually construct the assembly and MPO
 	construct_molecular_hamiltonian_mpo_assembly(&tkin, &vint, (bool)optimize, &py_mpo->assembly);
 	mpo_from_assembly(&py_mpo->assembly, &py_mpo->mpo);
+
+	#ifdef CT_ENABLE_GPU
+	delete_dense_tensor(&vint);
+	delete_dense_tensor(&tkin);
+	#endif
 
 	Py_DECREF(py_tkin);
 	Py_DECREF(py_vint);
@@ -3056,22 +3151,41 @@ static PyObject* Py_construct_spin_molecular_hamiltonian_mpo(PyObject* Py_UNUSED
 
 	const ct_long nsites = (ct_long)PyArray_DIM(py_tkin, 0);
 	ct_long dim_tkin[2] = { nsites, nsites };
+	ct_long dim_vint[4] = { nsites, nsites, nsites, nsites };
+	#ifndef CT_ENABLE_GPU
 	struct dense_tensor tkin = {
 		.data  = PyArray_DATA(py_tkin),
 		.dim   = dim_tkin,
 		.dtype = dtype,
 		.ndim  = 2,
 	};
-	ct_long dim_vint[4] = { nsites, nsites, nsites, nsites };
 	struct dense_tensor vint = {
 		.data  = PyArray_DATA(py_vint),
 		.dim   = dim_vint,
 		.dtype = dtype,
 		.ndim  = 4,
 	};
+	#else
+	// upload coefficients to GPU memory
+	struct dense_tensor tkin;
+	struct dense_tensor vint;
+	allocate_dense_tensor(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, 2, dim_tkin, &tkin);
+	allocate_dense_tensor(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, 4, dim_vint, &vint);
+	if (dense_tensor_copy_from_host(PyArray_DATA(py_tkin), &tkin) < 0 ||
+	    dense_tensor_copy_from_host(PyArray_DATA(py_vint), &vint) < 0) {
+		delete_dense_tensor(&vint);
+		delete_dense_tensor(&tkin);
+		PyErr_SetString(PyExc_RuntimeError, "error copying 'tkin' and 'vint' to GPU memory");
+		return NULL;
+	}
+	#endif
 
 	PyMPOObject* py_mpo = (PyMPOObject*)PyMPO_new(&PyMPOType, NULL, NULL);
 	if (py_mpo == NULL) {
+		#ifdef CT_ENABLE_GPU
+		delete_dense_tensor(&vint);
+		delete_dense_tensor(&tkin);
+		#endif
 		PyErr_SetString(PyExc_RuntimeError, "error creating PyMPO object");
 		return NULL;
 	}
@@ -3079,6 +3193,11 @@ static PyObject* Py_construct_spin_molecular_hamiltonian_mpo(PyObject* Py_UNUSED
 	// actually construct the assembly and MPO
 	construct_spin_molecular_hamiltonian_mpo_assembly(&tkin, &vint, (bool)optimize, &py_mpo->assembly);
 	mpo_from_assembly(&py_mpo->assembly, &py_mpo->mpo);
+
+	#ifdef CT_ENABLE_GPU
+	delete_dense_tensor(&vint);
+	delete_dense_tensor(&tkin);
+	#endif
 
 	Py_DECREF(py_tkin);
 	Py_DECREF(py_vint);
@@ -3195,8 +3314,12 @@ static PyObject* Py_construct_mpo_from_opchains(PyObject* Py_UNUSED(self), PyObj
 		}
 
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(dtype, 2, dim, &opmap[i]);
-		memcpy(opmap[i].data, PyArray_DATA(py_op), d * d * sizeof_numeric_type(dtype));
+		allocate_dense_tensor(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, 2, dim, &opmap[i]);
+		if (dense_tensor_copy_from_host(PyArray_DATA(py_op), &opmap[i]) < 0) {
+			PyErr_SetString(PyExc_RuntimeError, "error copying 'opmap' entry to dense tensor");
+			Py_DECREF(py_op);
+			return NULL;
+		}
 
 		Py_DECREF(py_op);
 		Py_DECREF(item);
@@ -3475,8 +3598,12 @@ static PyObject* Py_construct_ttno_from_opchains(PyObject* Py_UNUSED(self), PyOb
 		}
 
 		const ct_long dim[2] = { d, d };
-		allocate_dense_tensor(dtype, 2, dim, &opmap[i]);
-		memcpy(opmap[i].data, PyArray_DATA(py_op), d * d * sizeof_numeric_type(dtype));
+		allocate_dense_tensor(CT_GPU_CTX_ARG(global_gpu_ctx) dtype, 2, dim, &opmap[i]);
+		if (dense_tensor_copy_from_host(PyArray_DATA(py_op), &opmap[i]) < 0) {
+			PyErr_SetString(PyExc_RuntimeError, "error copying 'opmap' entry to dense tensor");
+			Py_DECREF(py_op);
+			return NULL;
+		}
 
 		Py_DECREF(py_op);
 		Py_DECREF(item);
@@ -3685,7 +3812,7 @@ static PyObject* Py_dmrg(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kw
 	// initial state vector as MPS
 	struct rng_state rng_state;
 	seed_rng_state(rng_seed, &rng_state);
-	construct_random_mps(py_mpo->mpo.a[0].dtype, py_mpo->mpo.nsites, py_mpo->mpo.d, py_mpo->mpo.symm, py_mpo->mpo.qsite, qnum_sector, options.max_vdim, &rng_state, &py_psi->mps);
+	construct_random_mps(CT_GPU_CTX_ARG(global_gpu_ctx) py_mpo->mpo.a[0].dtype, py_mpo->mpo.nsites, py_mpo->mpo.d, py_mpo->mpo.symm, py_mpo->mpo.qsite, qnum_sector, options.max_vdim, &rng_state, &py_psi->mps);
 	if (mps_norm(&py_psi->mps) == 0) {
 		PyErr_WarnEx(PyExc_RuntimeWarning, "initial random MPS has norm zero (possibly due to mismatching quantum numbers)", 1);
 	}
@@ -4061,6 +4188,20 @@ static PyObject* Py_set_verbosity(PyObject* Py_UNUSED(self), PyObject* args)
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Indicate whether GPU support is enabled.
+///
+static PyObject* Py_gpu_enabled(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
+{
+	#ifndef CT_ENABLE_GPU
+	Py_RETURN_FALSE;
+	#else
+	Py_RETURN_TRUE;
+	#endif
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Get the maximum number of OpenMP threads, or 0 if OpenMP is not available.
 ///
 static PyObject* Py_get_max_openmp_threads(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
@@ -4177,6 +4318,12 @@ static PyMethodDef methods[] = {
 		.ml_doc   = "Set the ChemTensor verbosity level.\nSyntax: set_verbosity(level: str), with level one of \"none\", \"basic\" or \"timing\"",
 	},
 	{
+		.ml_name  = "gpu_enabled",
+		.ml_meth  = Py_gpu_enabled,
+		.ml_flags = METH_NOARGS,
+		.ml_doc   = "Indicate whether GPU support is enabled.",
+	},
+	{
 		.ml_name  = "get_max_openmp_threads",
 		.ml_meth  = Py_get_max_openmp_threads,
 		.ml_flags = METH_NOARGS,
@@ -4266,6 +4413,23 @@ PyMODINIT_FUNC PyInit_chemtensor_pymodule(void)
 		Py_DECREF(m);
 		return NULL;
 	}
+
+	#ifdef CT_ENABLE_GPU
+	global_gpu_ctx = mojo_gpu_create_context();
+	if (global_gpu_ctx == NULL) {
+		Py_DECREF(m);
+		PyErr_SetString(PyExc_RuntimeError, "error creating GPU device context");
+		return NULL;
+	}
+	// destroy the context only at the very end of interpreter finalization, after all Python objects holding GPU tensors have been deallocated
+	if (Py_AtExit(destroy_global_gpu_ctx) < 0) {
+		mojo_gpu_destroy_context(global_gpu_ctx);
+		global_gpu_ctx = NULL;
+		Py_DECREF(m);
+		PyErr_SetString(PyExc_RuntimeError, "error registering GPU device context cleanup function");
+		return NULL;
+	}
+	#endif
 
 	return m;
 }

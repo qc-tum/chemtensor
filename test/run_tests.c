@@ -171,7 +171,11 @@ char* test_bug_tree_time_step();
 int main()
 {
 	logprint(ct_logo);
-	logprint("Git version: %s\n\n", CT_GIT_VERSION);
+	logprint("Git version: %s\n", CT_GIT_VERSION);
+
+	#ifdef CT_ENABLE_GPU
+	logprint("GPU support enabled\n");
+	#endif
 
 	#ifdef _OPENMP
 	logprint("maximum number of OpenMP threads: %d\n", omp_get_max_threads());
