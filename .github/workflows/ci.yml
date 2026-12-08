@@ -13,7 +13,7 @@ jobs:
   unit-tests:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ "ubuntu-latest", "macos-latest" ]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -35,6 +35,43 @@ jobs:
 
       - name: Build
         run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}}
+
+      - name: Test
+        working-directory: ${{github.workspace}}/build
+        run: ctest --verbose -C ${{env.BUILD_TYPE}}
+
+  # GPU unit tests on a self-hosted runner (labeled "gpu") with a GPU supported by Mojo (e.g., from NVIDIA or AMD);
+  # the GPU architecture is detected by the Mojo compiler during the build; the Mojo compiler and runtime libraries
+  # must be pre-installed on the runner, with the compiler path given by the environment variable MOJO_EXECUTABLE
+  # (e.g., set in the runner's ".env" file), or else found via PATH;
+  # for security reasons, the job does not run for pull requests from forks
+  unit-tests-gpu:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [ "self-hosted", "linux", "gpu" ]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Show GPU information
+        run: |
+          if command -v nvidia-smi > /dev/null; then
+            nvidia-smi
+          elif command -v amd-smi > /dev/null; then
+            amd-smi static --asic --vram
+          elif command -v rocm-smi > /dev/null; then
+            rocm-smi --showproductname --showmeminfo vram
+          else
+            echo "no GPU information tool found (nvidia-smi, amd-smi or rocm-smi)"
+          fi
+
+      - name: Configure CMake
+        run: |
+          MOJO_ARG=""
+          if [ -n "${MOJO_EXECUTABLE}" ]; then MOJO_ARG="-DMOJO_EXECUTABLE=${MOJO_EXECUTABLE}"; fi
+          cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DENABLE_CHEMTENSOR_GPU=ON -DENABLE_CHEMTENSOR_PYTHON_MODULE=OFF ${MOJO_ARG}
+
+      - name: Build
+        run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --parallel
 
       - name: Test
         working-directory: ${{github.workspace}}/build
