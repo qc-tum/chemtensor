@@ -76,26 +76,38 @@ if (ENABLE_CHEMTENSOR_GPU)
     message(STATUS "Found Mojo compiler: ${MOJO_EXECUTABLE} (${MOJO_VERSION_OUT})")
 
     set(GPU_LINALG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpu/gpu_linalg.mojo")
-    set(GPU_LINALG_LIBRARY "${CMAKE_CURRENT_BINARY_DIR}/libgpu_linalg.so")
+    set(GPU_LINALG_LIBRARY "${CMAKE_CURRENT_BINARY_DIR}/libgpu_linalg${CMAKE_SHARED_LIBRARY_SUFFIX}")
     # The Mojo runtime libraries are provided by the Python packages 'max-core' and 'mojo-compiler', which install them
     # into 'site-packages/modular/lib'. Besides the absolute path of the build environment (added by Mojo), the library
     # search path also contains this location relative to an installed 'site-packages/chemtensor/libgpu_linalg.so'.
+    if (APPLE)
+        # on macOS, the library location is referenced relative to the run-time search path of its users
+        # (instead of the absolute path in the build directory), such that the library can be installed elsewhere
+        set(GPU_LINALG_LINKER_FLAGS -Xlinker -rpath -Xlinker "@loader_path/../modular/lib"
+                                    -Xlinker -install_name -Xlinker "@rpath/libgpu_linalg.dylib")
+    else()
+        set(GPU_LINALG_LINKER_FLAGS -Xlinker -rpath -Xlinker "$ORIGIN/../modular/lib")
+    endif()
     add_custom_command(
         OUTPUT ${GPU_LINALG_LIBRARY}
-        COMMAND ${MOJO_EXECUTABLE} build --emit shared-lib ${GPU_LINALG_SOURCE} -o ${GPU_LINALG_LIBRARY}
-                -Xlinker -rpath -Xlinker "$ORIGIN/../modular/lib"
+        COMMAND ${MOJO_EXECUTABLE} build --emit shared-lib ${GPU_LINALG_SOURCE} -o ${GPU_LINALG_LIBRARY} ${GPU_LINALG_LINKER_FLAGS}
         DEPENDS ${GPU_LINALG_SOURCE}
         COMMENT "Compiling GPU linear algebra library gpu_linalg.mojo using Mojo"
         VERBATIM)
     add_custom_target(gpu_linalg_mojo DEPENDS ${GPU_LINALG_LIBRARY})
 
     # imported library target, providing the include directory and build dependency to its users
-    # (the Mojo-generated library has no SONAME, such that it is linked by name instead of its absolute path)
     add_library(gpu_linalg SHARED IMPORTED)
     set_target_properties(gpu_linalg PROPERTIES
         IMPORTED_LOCATION ${GPU_LINALG_LIBRARY}
-        IMPORTED_NO_SONAME TRUE
         INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/gpu")
+    if (APPLE)
+        # install name set above
+        set_target_properties(gpu_linalg PROPERTIES IMPORTED_SONAME "@rpath/libgpu_linalg.dylib")
+    else()
+        # the Mojo-generated library has no SONAME, such that it is linked by name instead of its absolute path
+        set_target_properties(gpu_linalg PROPERTIES IMPORTED_NO_SONAME TRUE)
+    endif()
     add_dependencies(gpu_linalg gpu_linalg_mojo)
 
     add_compile_definitions(CT_ENABLE_GPU)
@@ -177,6 +189,10 @@ if (ENABLE_CHEMTENSOR_PYTHON_MODULE)
     if (ENABLE_CHEMTENSOR_GPU)
         # install the GPU library next to the Python module, which finds it via its library search path
         install(FILES ${GPU_LINALG_LIBRARY} DESTINATION .)
-        set_target_properties(chemtensor_pymodule PROPERTIES INSTALL_RPATH "$ORIGIN")
+        if (APPLE)
+            set_target_properties(chemtensor_pymodule PROPERTIES INSTALL_RPATH "@loader_path")
+        else()
+            set_target_properties(chemtensor_pymodule PROPERTIES INSTALL_RPATH "$ORIGIN")
+        endif()
     endif()
 endif()
