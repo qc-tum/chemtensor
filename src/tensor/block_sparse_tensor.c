@@ -3650,6 +3650,52 @@ void block_sparse_tensor_block_diag(const struct block_sparse_tensor* restrict t
 }
 
 
+#ifdef CT_ENABLE_GPU
+
+/// \brief Size m * max(n, l) * min(m, n) of an m x n block up to which its QR decomposition is computed by a single GPU thread block
+/// (with l the number of columns of Q) as part of a single batched kernel launch for all such blocks, since the batch is processed
+/// in parallel; larger blocks use the blocked algorithm. The RQ decomposition of an m x n block uses the same threshold,
+/// with the size measure of the QR decomposition of the reversed adjoint n x m matrix, by which it is computed.
+static const ct_long gpu_qr_max_size_batched = 1 << 18;
+
+#endif
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Find the blocks of 'q' and 'r' corresponding to block (i, j) of 'a' (indices of the sorted axes) in the QR decomposition of 'a'.
+///
+static void block_sparse_tensor_qr_output_blocks(const struct block_sparse_tensor* restrict a, const ct_long i, const ct_long j,
+	const struct block_sparse_tensor* restrict q, const struct block_sparse_tensor* restrict r, struct dense_tensor** bq, struct dense_tensor** br)
+{
+	assert(a->block_table[i*a->dim_sorted[1] + j] != NULL);
+	assert(a->block_table[i*a->dim_sorted[1] + j]->ndim == 2);
+	assert(a->block_table[i*a->dim_sorted[1] + j]->dtype == a->dtype);
+	assert(
+		abelian_qnumber_addition_functions[a->symm](
+		abelian_qnumber_addition_functions[a->symm](
+			0, a->axis_dir[0], a->axis_qnums_sorted[0][i]),
+			   a->axis_dir[1], a->axis_qnums_sorted[1][j]) == 0);
+
+	assert(q->axis_qnums_sorted[0][i] == a->axis_qnums_sorted[0][i]);
+	assert(r->axis_qnums_sorted[1][j] == a->axis_qnums_sorted[1][j]);
+	// connecting axis contains only the quantum numbers of non-empty blocks in 'a', so cannot use the block index from 'a'
+	ct_long k;
+	for (k = 0; k < q->dim_sorted[1]; k++) {
+		if (q->axis_qnums_sorted[1][k] == a->axis_qnums_sorted[1][j]) {
+			break;
+		}
+	}
+	assert(k < q->dim_sorted[1]);
+	assert(q->axis_qnums_sorted[1][k] == a->axis_qnums_sorted[1][j]);
+	assert(r->axis_qnums_sorted[0][k] == a->axis_qnums_sorted[1][j]);
+	*bq = q->block_table[i*q->dim_sorted[1] + k];
+	*br = r->block_table[k*r->dim_sorted[1] + j];
+	assert(*bq != NULL);
+	assert(*br != NULL);
+}
+
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Compute the logical QR decomposition of a block-sparse matrix.
@@ -3751,26 +3797,7 @@ int block_sparse_tensor_qr(const struct block_sparse_tensor* restrict a, const e
 		return 0;
 	}
 
-	// host memory pointers to the contiguous data arrays of the tensors; for GPU tensors, all blocks of 'a' are downloaded at once,
-	// decomposed on the host, and the results are uploaded at once (instead of separate transfers for each block)
 	#ifndef CT_ENABLE_GPU
-	const int8_t* a_host = a->data;
-	int8_t* q_host = q->data;
-	int8_t* r_host = r->data;
-	#else
-	const size_t dtype_size = sizeof_numeric_type(a->dtype);
-	int8_t* a_host = ct_malloc(a->nelem * dtype_size);
-	int8_t* q_host = ct_calloc(q->nelem, dtype_size);
-	int8_t* r_host = ct_calloc(r->nelem, dtype_size);
-	if (mojo_gpu_tensor_download(a->ctx, a->data, a->nelem * dtype_size, a_host) < 0)
-	{
-		logerror("downloading block-sparse tensor from GPU failed\n");
-		ct_free(r_host);
-		ct_free(q_host);
-		ct_free(a_host);
-		return -1;
-	}
-	#endif
 
 	// perform QR decompositions of the individual blocks
 	bool failed = false;
@@ -3783,61 +3810,78 @@ int block_sparse_tensor_qr(const struct block_sparse_tensor* restrict a, const e
 			if (ba == NULL) {
 				continue;
 			}
-			assert(ba->ndim == 2);
-			assert(ba->dtype == a->dtype);
-			assert(
-				abelian_qnumber_addition_functions[a->symm](
-				abelian_qnumber_addition_functions[a->symm](
-					0, a->axis_dir[0], a->axis_qnums_sorted[0][i]),
-					   a->axis_dir[1], a->axis_qnums_sorted[1][j]) == 0);
+			struct dense_tensor* bq;
+			struct dense_tensor* br;
+			block_sparse_tensor_qr_output_blocks(a, i, j, q, r, &bq, &br);
 
-			// find corresponding blocks in 'q' and 'r'
-			assert(q->axis_qnums_sorted[0][i] == a->axis_qnums_sorted[0][i]);
-			assert(r->axis_qnums_sorted[1][j] == a->axis_qnums_sorted[1][j]);
-			// connecting axis contains only the quantum numbers of non-empty blocks in 'a', so cannot use the block index from 'a'
-			ct_long k;
-			for (k = 0; k < q->dim_sorted[1]; k++) {
-				if (q->axis_qnums_sorted[1][k] == a->axis_qnums_sorted[1][j]) {
-					break;
-				}
-			}
-			assert(k < q->dim_sorted[1]);
-			assert(q->axis_qnums_sorted[1][k] == a->axis_qnums_sorted[1][j]);
-			assert(r->axis_qnums_sorted[0][k] == a->axis_qnums_sorted[1][j]);
-			struct dense_tensor* bq = q->block_table[i*q->dim_sorted[1] + k];
-			struct dense_tensor* br = r->block_table[k*r->dim_sorted[1] + j];
-			assert(bq != NULL);
-			assert(br != NULL);
-
-			// perform QR decomposition of block (in host memory)
+			// perform QR decomposition of block
 			assert(bq->dim[0] == ba->dim[0] && br->dim[1] == ba->dim[1] && bq->dim[1] == br->dim[0]);
-			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
-			int ret = dense_tensor_qr_host(a->dtype, ba->dim[0], ba->dim[1], mode,
-				a_host + ((const int8_t*)ba->data - (const int8_t*)a->data),
-				q_host + ((int8_t*)bq->data - (int8_t*)q->data),
-				r_host + ((int8_t*)br->data - (int8_t*)r->data));
+			int ret = dense_tensor_qr_host(a->dtype, ba->dim[0], ba->dim[1], mode, ba->data, bq->data, br->data);
 			if (ret != 0) {
 				failed = true;
 			}
 		}
 	}
 
-	#ifdef CT_ENABLE_GPU
-	// upload the results
-	if (!failed)
+	#else
+
+	// small blocks are decomposed by a single batched GPU kernel launch, and larger blocks individually
+	// by the blocked GPU algorithm (enqueued sequentially)
+	const size_t dtype_size = sizeof_numeric_type(a->dtype);
+	const ct_long num_blocks_max = a->dim_sorted[0] * a->dim_sorted[1];
+	// tuples (offset of block of 'a', offset of block of 'q', offset of block of 'r', m, n), with offsets in units of entries
+	ct_long* batched_info = ct_malloc(5 * num_blocks_max * sizeof(ct_long));
+	ct_long num_batched = 0;
+	bool failed = false;
+	for (ct_long i = 0; i < a->dim_sorted[0]; i++)
 	{
-		if (mojo_gpu_tensor_upload(q->ctx, q->data, q->nelem * dtype_size, q_host) < 0) {
-			logerror("uploading block-sparse tensor to GPU failed\n");
-			failed = true;
+		for (ct_long j = 0; j < a->dim_sorted[1]; j++)
+		{
+			const struct dense_tensor* ba = a->block_table[i*a->dim_sorted[1] + j];
+			if (ba == NULL) {
+				continue;
+			}
+			struct dense_tensor* bq;
+			struct dense_tensor* br;
+			block_sparse_tensor_qr_output_blocks(a, i, j, q, r, &bq, &br);
+
+			const ct_long m = ba->dim[0];
+			const ct_long n = ba->dim[1];
+			const ct_long k = lmin(m, n);
+			const ct_long l = (mode == QR_REDUCED ? k : m);
+			assert(bq->dim[0] == m && bq->dim[1] == l && br->dim[0] == l && br->dim[1] == n);
+			if (m * lmax(n, l) * k <= gpu_qr_max_size_batched)
+			{
+				// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+				batched_info[5*num_batched    ] = ((const int8_t*)ba->data - (const int8_t*)a->data) / dtype_size;
+				batched_info[5*num_batched + 1] = ((int8_t*)bq->data - (int8_t*)q->data) / dtype_size;
+				batched_info[5*num_batched + 2] = ((int8_t*)br->data - (int8_t*)r->data) / dtype_size;
+				batched_info[5*num_batched + 3] = m;
+				batched_info[5*num_batched + 4] = n;
+				num_batched++;
+			}
+			else
+			{
+				const int ret = mojo_gpu_qr(a->ctx, a->dtype, mode == QR_COMPLETE, m, n, ba->data, bq->data, br->data);
+				if (ret < 0) {
+					logerror("QR decomposition on GPU failed, return value: %i\n", ret);
+					failed = true;
+				}
+			}
 		}
-		if (mojo_gpu_tensor_upload(r->ctx, r->data, r->nelem * dtype_size, r_host) < 0) {
-			logerror("uploading block-sparse tensor to GPU failed\n");
+	}
+
+	if (num_batched > 0)
+	{
+		const int ret = mojo_gpu_qr_batched(a->ctx, a->dtype, mode == QR_COMPLETE, num_batched, batched_info, a->data, q->data, r->data);
+		if (ret < 0) {
+			logerror("batched QR decomposition on GPU failed, return value: %i\n", ret);
 			failed = true;
 		}
 	}
-	ct_free(r_host);
-	ct_free(q_host);
-	ct_free(a_host);
+
+	ct_free(batched_info);
+
 	#endif
 
 	if (failed) {
@@ -3845,6 +3889,41 @@ int block_sparse_tensor_qr(const struct block_sparse_tensor* restrict a, const e
 	}
 
 	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Find the blocks of 'r' and 'q' corresponding to block (i, j) of 'a' (indices of the sorted axes) in the RQ decomposition of 'a'.
+///
+static void block_sparse_tensor_rq_output_blocks(const struct block_sparse_tensor* restrict a, const ct_long i, const ct_long j,
+	const struct block_sparse_tensor* restrict r, const struct block_sparse_tensor* restrict q, struct dense_tensor** br, struct dense_tensor** bq)
+{
+	assert(a->block_table[i*a->dim_sorted[1] + j] != NULL);
+	assert(a->block_table[i*a->dim_sorted[1] + j]->ndim == 2);
+	assert(a->block_table[i*a->dim_sorted[1] + j]->dtype == a->dtype);
+	assert(
+		abelian_qnumber_addition_functions[a->symm](
+		abelian_qnumber_addition_functions[a->symm](
+			0, a->axis_dir[0], a->axis_qnums_sorted[0][i]),
+			   a->axis_dir[1], a->axis_qnums_sorted[1][j]) == 0);
+
+	assert(r->axis_qnums_sorted[0][i] == a->axis_qnums_sorted[0][i]);
+	assert(q->axis_qnums_sorted[1][j] == a->axis_qnums_sorted[1][j]);
+	// connecting axis contains only the quantum numbers of non-empty blocks in 'a', so cannot use the block index from 'a'
+	ct_long k;
+	for (k = 0; k < q->dim_sorted[0]; k++) {
+		if (q->axis_qnums_sorted[0][k] == a->axis_qnums_sorted[0][i]) {
+			break;
+		}
+	}
+	assert(k < q->dim_sorted[0]);
+	assert(q->axis_qnums_sorted[0][k] == a->axis_qnums_sorted[0][i]);
+	assert(r->axis_qnums_sorted[1][k] == a->axis_qnums_sorted[0][i]);
+	*br = r->block_table[i*r->dim_sorted[1] + k];
+	*bq = q->block_table[k*q->dim_sorted[1] + j];
+	assert(*br != NULL);
+	assert(*bq != NULL);
 }
 
 
@@ -3949,26 +4028,7 @@ int block_sparse_tensor_rq(const struct block_sparse_tensor* restrict a, const e
 		return 0;
 	}
 
-	// host memory pointers to the contiguous data arrays of the tensors; for GPU tensors, all blocks of 'a' are downloaded at once,
-	// decomposed on the host, and the results are uploaded at once (instead of separate transfers for each block)
 	#ifndef CT_ENABLE_GPU
-	const int8_t* a_host = a->data;
-	int8_t* r_host = r->data;
-	int8_t* q_host = q->data;
-	#else
-	const size_t dtype_size = sizeof_numeric_type(a->dtype);
-	int8_t* a_host = ct_malloc(a->nelem * dtype_size);
-	int8_t* r_host = ct_calloc(r->nelem, dtype_size);
-	int8_t* q_host = ct_calloc(q->nelem, dtype_size);
-	if (mojo_gpu_tensor_download(a->ctx, a->data, a->nelem * dtype_size, a_host) < 0)
-	{
-		logerror("downloading block-sparse tensor from GPU failed\n");
-		ct_free(q_host);
-		ct_free(r_host);
-		ct_free(a_host);
-		return -1;
-	}
-	#endif
 
 	// perform RQ decompositions of the individual blocks
 	bool failed = false;
@@ -3981,61 +4041,79 @@ int block_sparse_tensor_rq(const struct block_sparse_tensor* restrict a, const e
 			if (ba == NULL) {
 				continue;
 			}
-			assert(ba->ndim == 2);
-			assert(ba->dtype == a->dtype);
-			assert(
-				abelian_qnumber_addition_functions[a->symm](
-				abelian_qnumber_addition_functions[a->symm](
-					0, a->axis_dir[0], a->axis_qnums_sorted[0][i]),
-					   a->axis_dir[1], a->axis_qnums_sorted[1][j]) == 0);
+			struct dense_tensor* br;
+			struct dense_tensor* bq;
+			block_sparse_tensor_rq_output_blocks(a, i, j, r, q, &br, &bq);
 
-			// find corresponding blocks in 'q' and 'r'
-			assert(r->axis_qnums_sorted[0][i] == a->axis_qnums_sorted[0][i]);
-			assert(q->axis_qnums_sorted[1][j] == a->axis_qnums_sorted[1][j]);
-			// connecting axis contains only the quantum numbers of non-empty blocks in 'a', so cannot use the block index from 'a'
-			ct_long k;
-			for (k = 0; k < q->dim_sorted[0]; k++) {
-				if (q->axis_qnums_sorted[0][k] == a->axis_qnums_sorted[0][i]) {
-					break;
-				}
-			}
-			assert(k < q->dim_sorted[0]);
-			assert(q->axis_qnums_sorted[0][k] == a->axis_qnums_sorted[0][i]);
-			assert(r->axis_qnums_sorted[1][k] == a->axis_qnums_sorted[0][i]);
-			struct dense_tensor* br = r->block_table[i*r->dim_sorted[1] + k];
-			struct dense_tensor* bq = q->block_table[k*q->dim_sorted[1] + j];
-			assert(br != NULL);
-			assert(bq != NULL);
-
-			// perform RQ decomposition of block (in host memory)
+			// perform RQ decomposition of block
 			assert(br->dim[0] == ba->dim[0] && bq->dim[1] == ba->dim[1] && br->dim[1] == bq->dim[0]);
-			// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
-			int ret = dense_tensor_rq_host(a->dtype, ba->dim[0], ba->dim[1], mode,
-				a_host + ((const int8_t*)ba->data - (const int8_t*)a->data),
-				r_host + ((int8_t*)br->data - (int8_t*)r->data),
-				q_host + ((int8_t*)bq->data - (int8_t*)q->data));
+			int ret = dense_tensor_rq_host(a->dtype, ba->dim[0], ba->dim[1], mode, ba->data, br->data, bq->data);
 			if (ret != 0) {
 				failed = true;
 			}
 		}
 	}
 
-	#ifdef CT_ENABLE_GPU
-	// upload the results
-	if (!failed)
+	#else
+
+	// small blocks are decomposed by a single batched GPU kernel launch, and larger blocks individually
+	// by the blocked GPU algorithm (enqueued sequentially)
+	const size_t dtype_size = sizeof_numeric_type(a->dtype);
+	const ct_long num_blocks_max = a->dim_sorted[0] * a->dim_sorted[1];
+	// tuples (offset of block of 'a', offset of block of 'r', offset of block of 'q', m, n), with offsets in units of entries
+	ct_long* batched_info = ct_malloc(5 * num_blocks_max * sizeof(ct_long));
+	ct_long num_batched = 0;
+	bool failed = false;
+	for (ct_long i = 0; i < a->dim_sorted[0]; i++)
 	{
-		if (mojo_gpu_tensor_upload(r->ctx, r->data, r->nelem * dtype_size, r_host) < 0) {
-			logerror("uploading block-sparse tensor to GPU failed\n");
-			failed = true;
+		for (ct_long j = 0; j < a->dim_sorted[1]; j++)
+		{
+			const struct dense_tensor* ba = a->block_table[i*a->dim_sorted[1] + j];
+			if (ba == NULL) {
+				continue;
+			}
+			struct dense_tensor* br;
+			struct dense_tensor* bq;
+			block_sparse_tensor_rq_output_blocks(a, i, j, r, q, &br, &bq);
+
+			const ct_long m = ba->dim[0];
+			const ct_long n = ba->dim[1];
+			const ct_long k = lmin(m, n);
+			const ct_long l = (mode == QR_REDUCED ? k : n);
+			assert(br->dim[0] == m && br->dim[1] == l && bq->dim[0] == l && bq->dim[1] == n);
+			// same size measure as for the QR decomposition, which is computed for the reversed adjoint n x m matrix
+			if (n * lmax(m, l) * k <= gpu_qr_max_size_batched)
+			{
+				// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+				batched_info[5*num_batched    ] = ((const int8_t*)ba->data - (const int8_t*)a->data) / dtype_size;
+				batched_info[5*num_batched + 1] = ((int8_t*)br->data - (int8_t*)r->data) / dtype_size;
+				batched_info[5*num_batched + 2] = ((int8_t*)bq->data - (int8_t*)q->data) / dtype_size;
+				batched_info[5*num_batched + 3] = m;
+				batched_info[5*num_batched + 4] = n;
+				num_batched++;
+			}
+			else
+			{
+				const int ret = mojo_gpu_rq(a->ctx, a->dtype, mode == QR_COMPLETE, m, n, ba->data, br->data, bq->data);
+				if (ret < 0) {
+					logerror("RQ decomposition on GPU failed, return value: %i\n", ret);
+					failed = true;
+				}
+			}
 		}
-		if (mojo_gpu_tensor_upload(q->ctx, q->data, q->nelem * dtype_size, q_host) < 0) {
-			logerror("uploading block-sparse tensor to GPU failed\n");
+	}
+
+	if (num_batched > 0)
+	{
+		const int ret = mojo_gpu_rq_batched(a->ctx, a->dtype, mode == QR_COMPLETE, num_batched, batched_info, a->data, r->data, q->data);
+		if (ret < 0) {
+			logerror("batched RQ decomposition on GPU failed, return value: %i\n", ret);
 			failed = true;
 		}
 	}
-	ct_free(q_host);
-	ct_free(r_host);
-	ct_free(a_host);
+
+	ct_free(batched_info);
+
 	#endif
 
 	if (failed) {

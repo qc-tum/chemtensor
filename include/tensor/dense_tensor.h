@@ -273,7 +273,7 @@ int dense_tensor_rq(const struct dense_tensor* a, const enum qr_mode mode, struc
 int dense_tensor_rq_fill(const struct dense_tensor* a, const enum qr_mode mode, struct dense_tensor* r, struct dense_tensor* q);
 
 
-// QR and RQ decompositions of matrices in host memory (also used for GPU tensors after downloading the data)
+// QR and RQ decompositions of matrices in host memory using LAPACK (GPU tensors use dedicated GPU kernels instead)
 
 int dense_tensor_qr_host(const enum numeric_type dtype, const ct_long m, const ct_long n, const enum qr_mode mode, const void* a_data, void* q_data, void* r_data);
 

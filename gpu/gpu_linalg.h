@@ -299,3 +299,59 @@ int mojo_gpu_gemm_grouped(mojo_gpu_context* ctx, const enum numeric_type dtype, 
 /// \brief Size m n k of a matrix product beyond which 'mojo_gpu_gemm' is expected to be faster than including the product
 /// in 'mojo_gpu_gemm_grouped', for the numeric data type 'dtype' (negative for an invalid data type).
 ct_long mojo_gpu_gemm_grouped_max_size(const enum numeric_type dtype);
+
+//
+// QR decomposition
+//
+
+/// \brief Enqueue the QR decompositions A_p = Q_p R_p, p = 0, ..., num - 1, of independent matrices as a single kernel launch,
+/// with A_p: m_p x n_p, Q_p: m_p x l_p and R_p: l_p x n_p, where l_p = min(m_p, n_p) if 'complete' is zero (reduced decomposition)
+/// and l_p = m_p otherwise (Q_p is then a square unitary matrix). All matrices are stored contiguously (row-major) at element offsets
+/// within the arrays 'a', 'q' and 'r' (offsets in units of entries of the numeric data type 'dtype').
+///
+/// 'info' (host array of length 5 * num) contains for each matrix p the tuple (offset of A_p, offset of Q_p, offset of R_p, m_p, n_p).
+/// The output matrices must not overlap. The host array may be modified or released once the function returns.
+///
+/// The decompositions use Householder reflections with the same conventions as the LAPACK routines ?geqrf and ?orgqr / ?ungqr
+/// (in particular, the diagonal entries of R_p are real), such that the results agree with LAPACK up to rounding errors.
+/// Each matrix is decomposed by a single thread block, using temporary GPU memory of the size of A_p;
+/// the kernel is intended for small to medium-sized matrices.
+int mojo_gpu_qr_batched(mojo_gpu_context* ctx, const enum numeric_type dtype, const int complete,
+	ct_long num, const ct_long* info, const mojo_gpu_tensor* a, mojo_gpu_tensor* q, mojo_gpu_tensor* r);
+
+/// \brief Enqueue the QR decomposition A = Q R of a single m x n matrix (row-major), with Q: m x l and R: l x n,
+/// where l = min(m, n) if 'complete' is zero (reduced decomposition) and l = m otherwise (Q is then a square unitary matrix).
+///
+/// Uses the blocked Householder algorithm: panels of 32 columns are factorized (by multiple thread blocks for tall panels), and
+/// the trailing matrix as well as Q are updated using the compact WY representation of the reflectors by tiled matrix multiplication
+/// kernels, such that most of the floating-point operations use all of the GPU. The conventions agree with 'mojo_gpu_qr_batched'
+/// and LAPACK (real diagonal entries of R). Uses temporary GPU memory of about the size of A.
+int mojo_gpu_qr(mojo_gpu_context* ctx, const enum numeric_type dtype, const int complete,
+	ct_long m, ct_long n, const mojo_gpu_tensor* a, mojo_gpu_tensor* q, mojo_gpu_tensor* r);
+
+//
+// RQ decomposition
+//
+
+/// \brief Enqueue the RQ decompositions A_p = R_p Q_p, p = 0, ..., num - 1, of independent matrices as a single kernel launch,
+/// with A_p: m_p x n_p, R_p: m_p x l_p and Q_p: l_p x n_p, where l_p = min(m_p, n_p) if 'complete' is zero (reduced decomposition)
+/// and l_p = n_p otherwise (Q_p is then a square unitary matrix). All matrices are stored contiguously (row-major) at element offsets
+/// within the arrays 'a', 'r' and 'q' (offsets in units of entries of the numeric data type 'dtype').
+///
+/// 'info' (host array of length 5 * num) contains for each matrix p the tuple (offset of A_p, offset of R_p, offset of Q_p, m_p, n_p).
+/// The output matrices must not overlap. The host array may be modified or released once the function returns.
+///
+/// The results agree with the LAPACK routines ?gerqf and ?orgrq / ?ungrq up to rounding errors: the diagonal entries of the
+/// triangular part of R_p are real, and R_p is upper trapezoidal with R_p[i, c] = 0 for c - i < l_p - m_p.
+/// The decompositions are computed as QR decompositions of the reversed adjoint matrices (see 'mojo_gpu_qr_batched'),
+/// using temporary GPU memory of about twice the size of A_p.
+int mojo_gpu_rq_batched(mojo_gpu_context* ctx, const enum numeric_type dtype, const int complete,
+	ct_long num, const ct_long* info, const mojo_gpu_tensor* a, mojo_gpu_tensor* r, mojo_gpu_tensor* q);
+
+/// \brief Enqueue the RQ decomposition A = R Q of a single m x n matrix (row-major), with R: m x l and Q: l x n,
+/// where l = min(m, n) if 'complete' is zero (reduced decomposition) and l = n otherwise (Q is then a square unitary matrix).
+///
+/// Computed as blocked QR decomposition of the reversed adjoint matrix (see 'mojo_gpu_qr'), with the same conventions
+/// as 'mojo_gpu_rq_batched' and LAPACK. Uses temporary GPU memory of about twice the size of A.
+int mojo_gpu_rq(mojo_gpu_context* ctx, const enum numeric_type dtype, const int complete,
+	ct_long m, ct_long n, const mojo_gpu_tensor* a, mojo_gpu_tensor* r, mojo_gpu_tensor* q);

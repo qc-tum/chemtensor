@@ -5,7 +5,9 @@
 #   - index manipulations of tensors (generalized transposition, slicing, extraction and insertion of sub-blocks,
 #     zero padding, broadcasting, pointwise multiplication, Kronecker product, cyclic partial trace),
 #   - neighbor summation over the edges of a graph, with channels and angular (spherical harmonics) indices,
-#   - matrix multiplications (BLAS-like ?gemm, using 'linalg.matmul' from the Mojo kernel library).
+#   - matrix multiplications (BLAS-like ?gemm, using 'linalg.matmul' from the Mojo kernel library),
+#   - QR and RQ decompositions (Householder reflections) of batches of small to medium-sized matrices,
+#     and of single larger matrices (blocked algorithm, compact WY representation).
 #
 # The GPU device context is allocated on the heap and handed to C as an opaque
 # pointer. A tensor in GPU memory is represented on the C side by its raw device
@@ -26,7 +28,7 @@ from std.math import exp, floor, hypot, isnan, sqrt
 from std.memory import bitcast, unsafe_stack_allocation
 from std.memory.alloc import unsafe_alloc
 from std.sys import size_of, bit_width_of
-from max.gpu import global_idx, block_idx, thread_idx
+from max.gpu import global_idx, block_idx, thread_idx, grid_dim
 from max.gpu.primitives import block
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -4316,4 +4318,1349 @@ def gemm(ctx: Handle, dtype: c_int, trans_a: c_int, trans_b: c_int, m: Int64, n:
         raise Error("unsupported numeric data type ", dtype)
     except e:
         print("GPU matrix multiplication failed:", e)
+        return -1
+
+
+# ________________________________________________________________________________________________________________________
+#
+# QR decomposition
+#
+# Batched QR decomposition A_p = Q_p R_p of independent matrices A_p (m x n), with Q_p of dimension m x l and R_p of dimension l x n,
+# where l = min(m, n) for the reduced and l = m for the complete decomposition. All matrices are stored contiguously (row-major)
+# at element offsets within three common arrays A, Q and R, as for the blocks of block-sparse tensors.
+#
+# Each thread block decomposes one matrix using Householder reflections, following the conventions of the LAPACK routines
+# ?geqrf and ?orgqr / ?ungqr: Q = H_0 H_1 ... H_{k-1} with reflectors H_j = I - tau_j v_j v_j^H, v_j[j] = 1, and real diagonal
+# entries of R, such that the result agrees with LAPACK up to rounding errors. The reflectors are computed in a scratch copy
+# of A in GPU memory (allocated per batch). Within a thread block, the columns to which a reflector is applied are distributed
+# among groups of threads, which compute the required inner products by deterministic tree reductions (no atomic operations).
+# The kernel is intended for small to medium-sized matrices, like the blocks of block-sparse tensors.
+#
+# The RQ decomposition A = R Q (A: m x n, R: m x l upper triangular, Q: l x n with orthonormal rows, where l = min(m, n) for the
+# reduced and l = n for the complete decomposition) is reduced to a QR decomposition: with J denoting the reversal permutation
+# matrices of matching dimensions, B = J A^H J (n x m) is decomposed as B = Q' R', such that A = (J R'^H J) (J Q'^H J),
+# i.e., R[i, c] = conj(R'[l-1-c, m-1-i]) and Q[i, c] = conj(Q'[n-1-c, l-1-i]). Since the reflectors for B are computed from
+# the reversed and conjugated rows of A, starting from the last row, this amounts to the same operations as in the LAPACK routines
+# ?gerqf and ?orgrq / ?ungrq, and R has the same form as there (upper trapezoidal with the triangle in the last l columns if m < l,
+# and in the last rows if m > l). The kernels perform the reversed and conjugated copying while loading A and storing R and Q.
+#
+
+# number of metadata entries per matrix: offsets of A_p, Q_p, R_p and of the scratch data, and dimensions m and n
+comptime _qr_meta_width = 6
+
+
+def _qr_apply_reflector[dtype: DType, cplx: Bool](
+    x: MutPointer[Scalar[dtype], MutAnyOrigin],
+    x_off: Int,
+    ldx: Int,
+    nrows: Int,
+    ncols: Int,
+    v: MutPointer[Scalar[dtype], MutAnyOrigin],
+    v_off: Int,
+    ldv: Int,
+    tau_re: Scalar[dtype],
+    tau_im: Scalar[dtype],
+    red_re: Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=AddressSpace.SHARED],
+    red_im: Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=AddressSpace.SHARED],
+):
+    """
+    Apply the Householder reflector I - tau v v^H from the left to the nrows x ncols submatrix X with entry (i, c) at element offset
+    x_off + i*ldx + c, where v[0] = 1 (not accessed) and v[i] is stored at element offset v_off + i*ldv for i >= 1.
+    Must be called by all threads of the block (contains barriers); 'red_re' and 'red_im' are shared memory arrays of length _block_dim.
+    The columns are processed in chunks of up to 32 columns: consecutive threads handle consecutive columns of the same row
+    (coalesced memory access for row-major storage), and the R row lanes (R a power of two) of each column compute the inner product
+    v^H X[:, c] by a tree reduction, followed by the rank-one update X[:, c] -= tau v (v^H X[:, c]).
+    """
+    comptime T = _block_dim
+    comptime words = 2 if cplx else 1
+    var tid = thread_idx.x
+    # the loop bounds are the same for all threads of the block (required for the barriers)
+    var c0 = 0
+    while c0 < ncols:
+        var cw = min(32, ncols - c0)
+        # number of row lanes: largest power of two with R * cw <= T, and not much larger than the number of rows
+        var num_lanes = 1
+        while 2 * num_lanes * cw <= T and num_lanes < nrows:
+            num_lanes *= 2
+        var rl = tid // cw
+        var cl = tid - rl * cw
+        var active = rl < num_lanes
+        var c = c0 + cl
+        # partial inner product conj(v)^T X[:, c]
+        var s_re = Scalar[dtype](0)
+        var s_im = Scalar[dtype](0)
+        if active:
+            var i = rl
+            while i < nrows:
+                var v_re = Scalar[dtype](1)
+                var v_im = Scalar[dtype](0)
+                if i > 0:
+                    v_re = v[unsafe_offset=words * (v_off + i * ldv)]
+                    comptime if cplx:
+                        v_im = v[unsafe_offset=words * (v_off + i * ldv) + 1]
+                var e = x_off + i * ldx + c
+                var x_re = x[unsafe_offset=words * e]
+                comptime if cplx:
+                    var x_im = x[unsafe_offset=words * e + 1]
+                    s_re += v_re * x_re + v_im * x_im
+                    s_im += v_re * x_im - v_im * x_re
+                else:
+                    s_re += v_re * x_re
+                i += num_lanes
+        red_re[unsafe_offset=tid] = s_re
+        comptime if cplx:
+            red_im[unsafe_offset=tid] = s_im
+        barrier()
+        # tree reduction over the row lanes (entry (rl, cl) is stored at index rl*cw + cl = tid)
+        var s = num_lanes // 2
+        while s > 0:
+            if active and rl < s:
+                red_re[unsafe_offset=tid] = red_re[unsafe_offset=tid] + red_re[unsafe_offset=tid + s * cw]
+                comptime if cplx:
+                    red_im[unsafe_offset=tid] = red_im[unsafe_offset=tid] + red_im[unsafe_offset=tid + s * cw]
+            barrier()
+            s //= 2
+        var w_re = Scalar[dtype](0)
+        var w_im = Scalar[dtype](0)
+        if active:
+            w_re = red_re[unsafe_offset=cl]
+            comptime if cplx:
+                w_im = red_im[unsafe_offset=cl]
+        # all threads must have read the inner products before the shared memory is reused in the next chunk
+        barrier()
+        if active:
+            # t = tau w
+            var t_re = tau_re * w_re - tau_im * w_im
+            var t_im = tau_re * w_im + tau_im * w_re
+            var i = rl
+            while i < nrows:
+                var v_re = Scalar[dtype](1)
+                var v_im = Scalar[dtype](0)
+                if i > 0:
+                    v_re = v[unsafe_offset=words * (v_off + i * ldv)]
+                    comptime if cplx:
+                        v_im = v[unsafe_offset=words * (v_off + i * ldv) + 1]
+                var e = x_off + i * ldx + c
+                comptime if cplx:
+                    x[unsafe_offset=words * e]     = x[unsafe_offset=words * e]     - (v_re * t_re - v_im * t_im)
+                    x[unsafe_offset=words * e + 1] = x[unsafe_offset=words * e + 1] - (v_re * t_im + v_im * t_re)
+                else:
+                    x[unsafe_offset=e] = x[unsafe_offset=e] - v_re * t_re
+                i += num_lanes
+        c0 += cw
+
+
+def _qr_factor_columns[dtype: DType, cplx: Bool](
+    w: MutPointer[Scalar[dtype], MutAnyOrigin],
+    w_off: Int,
+    ldw: Int,
+    mr: Int,
+    nc: Int,
+    kf: Int,
+    tau: MutPointer[Scalar[dtype], MutAnyOrigin],
+    tau_off: Int,
+    par: Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=AddressSpace.SHARED],
+    red_re: Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=AddressSpace.SHARED],
+    red_im: Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=AddressSpace.SHARED],
+) where dtype.is_floating_point():
+    """
+    Householder QR factorization (as in ?geqr2) of the first 'kf' columns of the mr x nc submatrix W with entry (i, c) at element offset
+    w_off + i*ldw + c, with kf <= min(mr, nc): each reflector is also applied to the remaining columns of the submatrix.
+    On exit, the upper triangular part of the first 'kf' columns contains the corresponding entries of R, the entries below the diagonal
+    the reflector vectors v_j (without the implicit v_j[j] = 1), and tau[tau_off + j] the scalar factors.
+    Must be called by all threads of the block (contains barriers); 'par' is a shared memory array of length 4,
+    and 'red_re' and 'red_im' are shared memory arrays of length _block_dim.
+    """
+    comptime T = _block_dim
+    comptime words = 2 if cplx else 1
+    var tid = thread_idx.x
+    # the loop bounds are the same for all threads of the block
+    for j in range(kf):
+        # squared norm of W[j+1:mr, j]
+        var ssq = Scalar[dtype](0)
+        var i = j + 1 + tid
+        while i < mr:
+            var e = w_off + i * ldw + j
+            var x_re = w[unsafe_offset=words * e]
+            ssq += x_re * x_re
+            comptime if cplx:
+                var x_im = w[unsafe_offset=words * e + 1]
+                ssq += x_im * x_im
+            i += T
+        var xnorm2 = block.sum[block_size=T, broadcast=True](ssq)
+        if tid == 0:
+            # reflector (as in ?larfg): H^H (alpha, x) = (beta, 0) with real beta, and v = (1, x / (alpha - beta))
+            var e = w_off + j * ldw + j
+            var alpha_re = w[unsafe_offset=words * e]
+            var alpha_im = Scalar[dtype](0)
+            comptime if cplx:
+                alpha_im = w[unsafe_offset=words * e + 1]
+            var tau_re = Scalar[dtype](0)
+            var tau_im = Scalar[dtype](0)
+            var scale_re = Scalar[dtype](0)
+            var scale_im = Scalar[dtype](0)
+            if xnorm2 != 0 or alpha_im != 0:
+                var nrm = sqrt(alpha_re * alpha_re + alpha_im * alpha_im + xnorm2)
+                var beta = -nrm if alpha_re >= 0 else nrm
+                tau_re = (beta - alpha_re) / beta
+                tau_im = -alpha_im / beta
+                var d_re = alpha_re - beta
+                var d_im = alpha_im
+                var dd = d_re * d_re + d_im * d_im
+                scale_re = d_re / dd
+                scale_im = -d_im / dd
+                w[unsafe_offset=words * e] = beta
+                comptime if cplx:
+                    w[unsafe_offset=words * e + 1] = 0
+            # otherwise H = I (tau = 0)
+            par[unsafe_offset=0] = tau_re
+            par[unsafe_offset=1] = tau_im
+            par[unsafe_offset=2] = scale_re
+            par[unsafe_offset=3] = scale_im
+            tau[unsafe_offset=words * (tau_off + j)] = tau_re
+            comptime if cplx:
+                tau[unsafe_offset=words * (tau_off + j) + 1] = tau_im
+        barrier()
+        var tau_re = par[unsafe_offset=0]
+        var tau_im = par[unsafe_offset=1]
+        var scale_re = par[unsafe_offset=2]
+        var scale_im = par[unsafe_offset=3]
+        # condition is the same for all threads of the block
+        if tau_re != 0 or tau_im != 0:
+            # store v[j+1:mr] = x * scale in place of x
+            i = j + 1 + tid
+            while i < mr:
+                var e = w_off + i * ldw + j
+                comptime if cplx:
+                    var x_re = w[unsafe_offset=2 * e]
+                    var x_im = w[unsafe_offset=2 * e + 1]
+                    w[unsafe_offset=2 * e]     = x_re * scale_re - x_im * scale_im
+                    w[unsafe_offset=2 * e + 1] = x_re * scale_im + x_im * scale_re
+                else:
+                    w[unsafe_offset=e] = w[unsafe_offset=e] * scale_re
+                i += T
+            barrier()
+            if j + 1 < nc:
+                # apply H^H = I - conj(tau) v v^H to W[j:mr, j+1:nc]
+                _qr_apply_reflector[dtype, cplx](w, w_off + j * ldw + j + 1, ldw, mr - j, nc - j - 1, w, w_off + j * ldw + j, ldw, tau_re, -tau_im, red_re, red_im)
+        # updated entries and the shared parameters are only accessed after all threads have finished the current step
+        barrier()
+
+
+def _qr_batched_kernel[dtype: DType, cplx: Bool, complete: Bool, rq: Bool](
+    q: MutPointer[Scalar[dtype], MutAnyOrigin],
+    r: MutPointer[Scalar[dtype], MutAnyOrigin],
+    w: MutPointer[Scalar[dtype], MutAnyOrigin],
+    a: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    meta: ImmPointer[Int64, ImmutAnyOrigin],
+) where dtype.is_floating_point():
+    """
+    Batched QR decomposition kernel: thread block p decomposes matrix p described by meta[6*p : 6*p + 6] =
+    (offset of A_p, offset of Q_p, offset of R_p, offset of the scratch data, m, n), with offsets in units of (real or complex) entries.
+    The scratch data consists of a copy of A_p (m x n), in which the reflectors are computed, followed by the min(m, n) factors tau_j.
+    If 'rq' is True, the RQ decomposition of the matrix A_p with dimensions (n, m) is computed instead, via the QR decomposition
+    of B_p = J A_p^H J (m x n, see the section description above), and the scratch data additionally contains Q'_p (m x l).
+    """
+    comptime T = _block_dim
+    comptime words = 2 if cplx else 1
+    var red_re = unsafe_stack_allocation[T, Scalar[dtype], address_space=.SHARED]()
+    var red_im = unsafe_stack_allocation[T, Scalar[dtype], address_space=.SHARED]()
+    # tau and the scaling factor of the current reflector (computed by thread 0 and shared with all threads)
+    var par = unsafe_stack_allocation[4, Scalar[dtype], address_space=.SHARED]()
+
+    var tid = thread_idx.x
+    var p = block_idx.x
+    var a_off = Int(meta[unsafe_offset=_qr_meta_width * p])
+    var q_off = Int(meta[unsafe_offset=_qr_meta_width * p + 1])
+    var r_off = Int(meta[unsafe_offset=_qr_meta_width * p + 2])
+    var w_off = Int(meta[unsafe_offset=_qr_meta_width * p + 3])
+    var m = Int(meta[unsafe_offset=_qr_meta_width * p + 4])
+    var n = Int(meta[unsafe_offset=_qr_meta_width * p + 5])
+    var k = min(m, n)
+    var l = m if complete else k
+    var tau_off = w_off + m * n
+
+    # copy A_p (or B_p = J A_p^H J, with A_p: n x m, in the RQ case) into the scratch matrix W
+    var idx = tid
+    while idx < m * n:
+        comptime if rq:
+            var i = idx // n
+            var j = idx - i * n
+            var src = a_off + (n - 1 - j) * m + (m - 1 - i)
+            w[unsafe_offset=words * (w_off + idx)] = a[unsafe_offset=words * src]
+            comptime if cplx:
+                w[unsafe_offset=words * (w_off + idx) + 1] = -a[unsafe_offset=words * src + 1]
+        else:
+            comptime for c in range(words):
+                w[unsafe_offset=words * (w_off + idx) + c] = a[unsafe_offset=words * (a_off + idx) + c]
+        idx += T
+    barrier()
+
+    # Householder reflectors for all k columns
+    _qr_factor_columns[dtype, cplx](w, w_off, n, m, n, k, w, tau_off, par, red_re, red_im)
+
+    # R_p: upper triangular part of W (rows beyond min(m, n) are zero in the complete case);
+    # in the RQ case, R_p = J R'_p^H J (n x l) with R'_p (l x n) the upper triangular part of W
+    idx = tid
+    while idx < l * n:
+        var row = idx // n
+        var col = idx - row * n
+        comptime if rq:
+            # entry (i, c) of R_p corresponds to entry (l-1-c, n-1-i) of R'_p
+            var i = idx // l
+            var c = idx - i * l
+            row = l - 1 - c
+            col = n - 1 - i
+        var dst = r_off + idx
+        if col >= row:
+            var src = w_off + row * n + col
+            r[unsafe_offset=words * dst] = w[unsafe_offset=words * src]
+            comptime if cplx:
+                comptime if rq:
+                    r[unsafe_offset=words * dst + 1] = -w[unsafe_offset=words * src + 1]
+                else:
+                    r[unsafe_offset=words * dst + 1] = w[unsafe_offset=words * src + 1]
+        else:
+            comptime for c in range(words):
+                r[unsafe_offset=words * dst + c] = 0
+        idx += T
+
+    # Q_p: apply the reflectors in reverse order to the first l columns of the identity matrix (as in ?org2r / ?ung2r);
+    # in the RQ case, Q'_p is formed in the scratch data and then copied to Q_p = J Q'_p^H J (l x m)
+    var qf = q
+    var qf_off = q_off
+    comptime if rq:
+        qf = w
+        qf_off = tau_off + k
+    idx = tid
+    while idx < m * l:
+        var row = idx // l
+        var col = idx - row * l
+        var dst = qf_off + idx
+        qf[unsafe_offset=words * dst] = 1 if row == col else 0
+        comptime if cplx:
+            qf[unsafe_offset=words * dst + 1] = 0
+        idx += T
+    barrier()
+    for jr in range(k):
+        var j = k - 1 - jr
+        var tau_re = w[unsafe_offset=words * (tau_off + j)]
+        var tau_im = Scalar[dtype](0)
+        comptime if cplx:
+            tau_im = w[unsafe_offset=words * (tau_off + j) + 1]
+        # condition is the same for all threads of the block; columns of Q_p before j are not affected by H_j
+        if tau_re != 0 or tau_im != 0:
+            _qr_apply_reflector[dtype, cplx](qf, qf_off + j * l + j, l, m - j, l - j, w, w_off + j * n + j, n, tau_re, tau_im, red_re, red_im)
+        barrier()
+
+    comptime if rq:
+        idx = tid
+        while idx < l * m:
+            var i = idx // m
+            var c = idx - i * m
+            var src = qf_off + (m - 1 - c) * l + (l - 1 - i)
+            q[unsafe_offset=words * (q_off + idx)] = w[unsafe_offset=words * src]
+            comptime if cplx:
+                q[unsafe_offset=words * (q_off + idx) + 1] = -w[unsafe_offset=words * src + 1]
+            idx += T
+
+
+def _qr_batched[dtype: DType, cplx: Bool, rq: Bool](
+    ctx: Handle, complete: Bool, num: Int64, info: Handle, a_mat: Handle, q_mat: Handle, r_mat: Handle,
+) raises -> c_int where dtype.is_floating_point():
+    """
+    Batched QR decomposition (see the section description above); 'dtype' is the real data type of the entries
+    (or of their real and imaginary parts if 'cplx' is True). 'info' is a host array of 5 entries per matrix:
+    (offset of A_p, offset of Q_p, offset of R_p, m, n), with offsets in units of (real or complex) entries.
+    If 'rq' is True, the RQ decompositions A_p = R_p Q_p are computed instead, with 'info' containing the tuples
+    (offset of A_p, offset of R_p, offset of Q_p, m, n), and 'r_mat' and 'q_mat' referring to R and Q.
+    """
+    comptime words = 2 if cplx else 1
+    ref context = _context(ctx)
+    if num < 0:
+        raise Error("number of matrices must be non-negative")
+    if num == 0:
+        return 0
+    if num > Int64(Int32.MAX):
+        raise Error("number of matrices exceeds the maximum grid size")
+    if not info:
+        raise Error("invalid 'info' (NULL pointer)")
+    var pi = info.value().unsafe_bitcast[Int64]()
+    # validate the descriptions, determine the required extents of A, Q and R, and assign the scratch data
+    var a_size = 0
+    var q_size = 0
+    var r_size = 0
+    var w_size = 0
+    var meta = List[Int64](capacity=_qr_meta_width * Int(num))
+    for p in range(Int(num)):
+        var a_off = Int(pi[unsafe_offset=5 * p])
+        var q_off = Int(pi[unsafe_offset=5 * p + 1])
+        var r_off = Int(pi[unsafe_offset=5 * p + 2])
+        var m = Int(pi[unsafe_offset=5 * p + 3])
+        var n = Int(pi[unsafe_offset=5 * p + 4])
+        comptime if rq:
+            # swap the offsets of R and Q, and decompose B = J A^H J with dimensions (n, m)
+            swap(q_off, r_off)
+            swap(m, n)
+        if a_off < 0 or q_off < 0 or r_off < 0 or m <= 0 or n <= 0:
+            raise Error("invalid description of matrix ", p)
+        var k = min(m, n)
+        var l = m if complete else k
+        a_size = max(a_size, a_off + m * n)
+        q_size = max(q_size, q_off + m * l)
+        r_size = max(r_size, r_off + l * n)
+        meta.append(Int64(a_off))
+        meta.append(Int64(q_off))
+        meta.append(Int64(r_off))
+        meta.append(Int64(w_size))
+        meta.append(Int64(m))
+        meta.append(Int64(n))
+        w_size += m * n + k
+        comptime if rq:
+            w_size += m * l
+    var a_buf = _borrow_buffer[dtype](context, a_mat, words * a_size)
+    var q_buf = _borrow_buffer[dtype](context, q_mat, words * q_size)
+    var r_buf = _borrow_buffer[dtype](context, r_mat, words * r_size)
+    # scratch data and metadata in temporary GPU buffers (released in stream order after the kernel)
+    var w_buf = context.enqueue_create_buffer[dtype](words * w_size)
+    var meta_buf = context.enqueue_create_buffer[DType.int64](len(meta))
+    context.enqueue_copy(meta_buf, meta.unsafe_ptr())
+    if complete:
+        context.enqueue_function[_qr_batched_kernel[dtype, cplx, True, rq]](
+            q_buf, r_buf, w_buf, a_buf, meta_buf, grid_dim=Int(num), block_dim=_block_dim)
+    else:
+        context.enqueue_function[_qr_batched_kernel[dtype, cplx, False, rq]](
+            q_buf, r_buf, w_buf, a_buf, meta_buf, grid_dim=Int(num), block_dim=_block_dim)
+    return 0
+
+
+@export("mojo_gpu_qr_batched")
+def qr_batched(ctx: Handle, dtype: c_int, complete: c_int, num: Int64, info: Handle, a: Handle, q: Handle, r: Handle) abi("C") -> c_int:
+    """
+    Batched QR decomposition A_p = Q_p R_p, dispatched according to the numeric data type 'dtype';
+    see the section description above and 'gpu_linalg.h' for the layout of 'info'.
+    """
+    var cm = complete != 0
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _qr_batched[DType.float32, False, False](ctx, cm, num, info, a, q, r)
+        if dtype == CT_DOUBLE_REAL:
+            return _qr_batched[DType.float64, False, False](ctx, cm, num, info, a, q, r)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _qr_batched[DType.float32, True, False](ctx, cm, num, info, a, q, r)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _qr_batched[DType.float64, True, False](ctx, cm, num, info, a, q, r)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU QR decomposition failed:", e)
+        return -1
+
+
+@export("mojo_gpu_rq_batched")
+def rq_batched(ctx: Handle, dtype: c_int, complete: c_int, num: Int64, info: Handle, a: Handle, r: Handle, q: Handle) abi("C") -> c_int:
+    """
+    Batched RQ decomposition A_p = R_p Q_p, dispatched according to the numeric data type 'dtype';
+    see the section description above and 'gpu_linalg.h' for the layout of 'info'.
+    """
+    var cm = complete != 0
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _qr_batched[DType.float32, False, True](ctx, cm, num, info, a, q, r)
+        if dtype == CT_DOUBLE_REAL:
+            return _qr_batched[DType.float64, False, True](ctx, cm, num, info, a, q, r)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _qr_batched[DType.float32, True, True](ctx, cm, num, info, a, q, r)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _qr_batched[DType.float64, True, True](ctx, cm, num, info, a, q, r)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU RQ decomposition failed:", e)
+        return -1
+
+
+# ________________________________________________________________________________________________________________________
+#
+# blocked QR decomposition
+#
+# QR (and, via the reduction described above, RQ) decomposition A = Q R of a single larger m x n matrix (row-major) with the same conventions as above, using the blocked
+# Householder algorithm (as in LAPACK ?geqrf): panels of _qr_panel_width columns are factorized column by column, and
+# the product of the reflectors of a panel is represented in the compact WY form H_0 ... H_{b-1} = I - V T V^H (as in ?larft),
+# with V: (m - j0) x b unit lower triangular and T: b x b upper triangular. The trailing matrix C is then updated by
+# C <- (I - V T V^H)^H C = C - V (T^H (V^H C)), and Q is formed by applying the blocks I - V T V^H in reverse order to
+# the identity matrix. These updates (most of the floating-point operations) are performed by tiled matrix multiplication kernels
+# operating directly on the submatrices (with leading dimension), V being read from the factorized matrix.
+#
+# Since a single thread block cannot hide the memory latency for tall matrices, the work is distributed over row chunks:
+# short panels are factorized by a single thread block, while tall panels use two multi-block kernel launches per column
+# (partial inner products of the column with the panel, followed by the reflector update), and the products V^H C and
+# the Gram matrix V^H V (from which T is computed) are split into partial products over row chunks, summed by the subsequent kernel.
+#
+
+comptime _qr_panel_width = 32
+
+# number of thread blocks to aim for in the matrix products V^H C of tall matrices (split into row chunks),
+# and minimum number of rows per chunk
+comptime _qr_target_blocks = 128
+comptime _qr_min_chunk_rows = 128
+
+# panels with at least this number of rows are factorized by multiple thread blocks (two kernel launches per column),
+# using at most _qr_max_panel_chunks row chunks
+comptime _qr_multiblock_panel_rows = 512
+comptime _qr_max_panel_chunks = 64
+
+
+def _qr_v_entry[dtype: DType, cplx: Bool](
+    v: MutPointer[Scalar[dtype], MutAnyOrigin], v_off: Int, ldv: Int, r: Int, i: Int, mr: Int, b: Int,
+) -> SIMD[dtype, 2]:
+    """
+    Entry (r, i) of the unit lower triangular matrix V (mr x b) of reflector vectors, stored below the diagonal
+    at element offset v_off + r*ldv + i (zero outside of the matrix dimensions), as (real, imaginary) pair.
+    """
+    comptime words = 2 if cplx else 1
+    var val = SIMD[dtype, 2](0)
+    if r >= mr or i >= b or r < i:
+        return val
+    if r == i:
+        val[0] = 1
+        return val
+    var e = v_off + r * ldv + i
+    val[0] = v[unsafe_offset=words * e]
+    comptime if cplx:
+        val[1] = v[unsafe_offset=words * e + 1]
+    return val
+
+
+def _qr_panel_kernel[dtype: DType, cplx: Bool](
+    w: MutPointer[Scalar[dtype], MutAnyOrigin],
+    tau: MutPointer[Scalar[dtype], MutAnyOrigin],
+    j0_dev: Int64,
+    b_dev: Int64,
+    m_dev: Int64,
+    n_dev: Int64,
+) where dtype.is_floating_point():
+    """
+    Factorize the panel W[j0:m, j0:j0+b] of the m x n matrix W (single thread block), storing the factors tau_j at tau[j0 + j].
+    """
+    comptime T = _block_dim
+    var red_re = unsafe_stack_allocation[T, Scalar[dtype], address_space=.SHARED]()
+    var red_im = unsafe_stack_allocation[T, Scalar[dtype], address_space=.SHARED]()
+    var par = unsafe_stack_allocation[4, Scalar[dtype], address_space=.SHARED]()
+    var j0 = Int(j0_dev)
+    var b = Int(b_dev)
+    var m = Int(m_dev)
+    var n = Int(n_dev)
+    _qr_factor_columns[dtype, cplx](w, j0 * n + j0, n, m - j0, b, b, tau, j0, par, red_re, red_im)
+
+
+def _qr_col_dot_kernel[dtype: DType, cplx: Bool](
+    part: MutPointer[Scalar[dtype], MutAnyOrigin],
+    w: MutPointer[Scalar[dtype], MutAnyOrigin],
+    w_off_dev: Int64,
+    ldw_dev: Int64,
+    mr_dev: Int64,
+    j_dev: Int64,
+    b_dev: Int64,
+    rows_chunk_dev: Int64,
+):
+    """
+    First step of the multi-block factorization of column j of the mr x b panel W (entry (r, c) at element offset w_off + r*ldw + c):
+    partial sums over chunks of 'rows_chunk' rows (chunk index k = block_idx.x) of s_c = sum_{r >= j} conj(W[r, j]) W[r, c]
+    for j < c < b, and of the squared norm s_j = sum_{r > j} |W[r, j]|^2, stored at part[k*_qr_panel_width + c].
+    Block 0 additionally copies the row W[j, j:b] to part[num_blocks*_qr_panel_width + c].
+    """
+    comptime T = _block_dim
+    comptime NB = _qr_panel_width
+    comptime words = 2 if cplx else 1
+    var red_re = unsafe_stack_allocation[T, Scalar[dtype], address_space=.SHARED]()
+    var red_im = unsafe_stack_allocation[T, Scalar[dtype], address_space=.SHARED]()
+    var w_off = Int(w_off_dev)
+    var ldw = Int(ldw_dev)
+    var mr = Int(mr_dev)
+    var j = Int(j_dev)
+    var b = Int(b_dev)
+    var rows_chunk = Int(rows_chunk_dev)
+    var tid = thread_idx.x
+    var chunk = block_idx.x
+    var cw = b - j
+    var num_lanes = 1
+    while 2 * num_lanes * cw <= T:
+        num_lanes *= 2
+    var rl = tid // cw
+    var cl = tid - rl * cw
+    var active = rl < num_lanes
+    var c = j + cl
+    var s_re = Scalar[dtype](0)
+    var s_im = Scalar[dtype](0)
+    if active:
+        var r = max(chunk * rows_chunk, j) + rl
+        var r_end = min(mr, (chunk + 1) * rows_chunk)
+        while r < r_end:
+            if c > j or r > j:
+                var ex = w_off + r * ldw + j
+                var ec = w_off + r * ldw + c
+                var x_re = w[unsafe_offset=words * ex]
+                var y_re = w[unsafe_offset=words * ec]
+                comptime if cplx:
+                    var x_im = w[unsafe_offset=words * ex + 1]
+                    var y_im = w[unsafe_offset=words * ec + 1]
+                    s_re += x_re * y_re + x_im * y_im
+                    s_im += x_re * y_im - x_im * y_re
+                else:
+                    s_re += x_re * y_re
+            r += num_lanes
+    red_re[unsafe_offset=tid] = s_re
+    red_im[unsafe_offset=tid] = s_im
+    barrier()
+    var s = num_lanes // 2
+    while s > 0:
+        if active and rl < s:
+            red_re[unsafe_offset=tid] = red_re[unsafe_offset=tid] + red_re[unsafe_offset=tid + s * cw]
+            red_im[unsafe_offset=tid] = red_im[unsafe_offset=tid] + red_im[unsafe_offset=tid + s * cw]
+        barrier()
+        s //= 2
+    if tid < cw:
+        var pe = chunk * NB + c
+        part[unsafe_offset=words * pe] = red_re[unsafe_offset=tid]
+        comptime if cplx:
+            part[unsafe_offset=words * pe + 1] = red_im[unsafe_offset=tid]
+        if chunk == 0:
+            var pr = grid_dim.x * NB + c
+            var e = w_off + j * ldw + c
+            part[unsafe_offset=words * pr] = w[unsafe_offset=words * e]
+            comptime if cplx:
+                part[unsafe_offset=words * pr + 1] = w[unsafe_offset=words * e + 1]
+
+
+def _qr_col_update_kernel[dtype: DType, cplx: Bool](
+    w: MutPointer[Scalar[dtype], MutAnyOrigin],
+    tau: MutPointer[Scalar[dtype], MutAnyOrigin],
+    part: MutPointer[Scalar[dtype], MutAnyOrigin],
+    w_off_dev: Int64,
+    ldw_dev: Int64,
+    mr_dev: Int64,
+    j_dev: Int64,
+    b_dev: Int64,
+    rows_chunk_dev: Int64,
+    tau_off_dev: Int64,
+) where dtype.is_floating_point():
+    """
+    Second step of the multi-block factorization of column j of the panel W (see '_qr_col_dot_kernel', same grid): each block
+    sums the partial results, determines the reflector (as in ?larfg, with factor stored at tau[tau_off + j]), and updates
+    its chunk of rows: W[r, c] -= conj(tau) v_r (v^H W[:, c]) for j < c < b, using v^H W[:, c] = (s_c - beta W[j, c]) / conj(alpha - beta),
+    and then stores v_r = W[r, j] / (alpha - beta) for r > j and W[j, j] = beta.
+    """
+    comptime T = _block_dim
+    comptime NB = _qr_panel_width
+    comptime words = 2 if cplx else 1
+    var par = unsafe_stack_allocation[4, Scalar[dtype], address_space=.SHARED]()
+    var sc_re = unsafe_stack_allocation[NB, Scalar[dtype], address_space=.SHARED]()
+    var sc_im = unsafe_stack_allocation[NB, Scalar[dtype], address_space=.SHARED]()
+    var w_off = Int(w_off_dev)
+    var ldw = Int(ldw_dev)
+    var mr = Int(mr_dev)
+    var j = Int(j_dev)
+    var b = Int(b_dev)
+    var rows_chunk = Int(rows_chunk_dev)
+    var tau_off = Int(tau_off_dev)
+    var tid = thread_idx.x
+    var chunk = block_idx.x
+    var num_chunks = grid_dim.x
+    var cw = b - j
+
+    # sums of the partial results
+    if tid < cw:
+        var acc_re = Scalar[dtype](0)
+        var acc_im = Scalar[dtype](0)
+        for kc in range(num_chunks):
+            var pe = kc * NB + j + tid
+            acc_re += part[unsafe_offset=words * pe]
+            comptime if cplx:
+                acc_im += part[unsafe_offset=words * pe + 1]
+        sc_re[unsafe_offset=tid] = acc_re
+        sc_im[unsafe_offset=tid] = acc_im
+    barrier()
+    if tid == 0:
+        var xnorm2 = sc_re[unsafe_offset=0]
+        var pa = num_chunks * NB + j
+        var alpha_re = part[unsafe_offset=words * pa]
+        var alpha_im = Scalar[dtype](0)
+        comptime if cplx:
+            alpha_im = part[unsafe_offset=words * pa + 1]
+        var tau_re = Scalar[dtype](0)
+        var tau_im = Scalar[dtype](0)
+        var scale_re = Scalar[dtype](0)
+        var scale_im = Scalar[dtype](0)
+        var beta = alpha_re
+        if xnorm2 != 0 or alpha_im != 0:
+            var nrm = sqrt(alpha_re * alpha_re + alpha_im * alpha_im + xnorm2)
+            beta = -nrm if alpha_re >= 0 else nrm
+            tau_re = (beta - alpha_re) / beta
+            tau_im = -alpha_im / beta
+            var d_re = alpha_re - beta
+            var d_im = alpha_im
+            var dd = d_re * d_re + d_im * d_im
+            scale_re = d_re / dd
+            scale_im = -d_im / dd
+        par[unsafe_offset=0] = tau_re
+        par[unsafe_offset=1] = tau_im
+        par[unsafe_offset=2] = scale_re
+        par[unsafe_offset=3] = scale_im
+        sc_re[unsafe_offset=0] = beta
+        if chunk == 0:
+            tau[unsafe_offset=words * (tau_off + j)] = tau_re
+            comptime if cplx:
+                tau[unsafe_offset=words * (tau_off + j) + 1] = tau_im
+    barrier()
+    var tau_re = par[unsafe_offset=0]
+    var tau_im = par[unsafe_offset=1]
+    var scale_re = par[unsafe_offset=2]
+    var scale_im = par[unsafe_offset=3]
+    var beta = sc_re[unsafe_offset=0]
+    # condition is the same for all threads of the block
+    if tau_re == 0 and tau_im == 0:
+        return
+    # t_c = conj(tau) conj(scale) (s_c - beta W[j, c]) for j < c < b (stored in place of s_c)
+    if tid > 0 and tid < cw:
+        var pr = num_chunks * NB + j + tid
+        var u_re = sc_re[unsafe_offset=tid] - beta * part[unsafe_offset=words * pr]
+        var u_im = Scalar[dtype](0)
+        comptime if cplx:
+            u_im = sc_im[unsafe_offset=tid] - beta * part[unsafe_offset=words * pr + 1]
+        # z = conj(scale) u
+        var z_re = scale_re * u_re + scale_im * u_im
+        var z_im = scale_re * u_im - scale_im * u_re
+        # t = conj(tau) z
+        sc_re[unsafe_offset=tid] = tau_re * z_re + tau_im * z_im
+        sc_im[unsafe_offset=tid] = tau_re * z_im - tau_im * z_re
+    barrier()
+
+    var r_begin = max(chunk * rows_chunk, j)
+    var r_end = min(mr, (chunk + 1) * rows_chunk)
+    if cw > 1:
+        # rank-one update of the columns j < c < b (consecutive threads handle consecutive columns)
+        var cu = cw - 1
+        var num_lanes = T // cu
+        var rl = tid // cu
+        var cl = tid - rl * cu
+        if rl < num_lanes:
+            var c = j + 1 + cl
+            var t_re = sc_re[unsafe_offset=1 + cl]
+            var t_im = sc_im[unsafe_offset=1 + cl]
+            var r = r_begin + rl
+            while r < r_end:
+                var v_re = Scalar[dtype](1)
+                var v_im = Scalar[dtype](0)
+                if r > j:
+                    var ex = w_off + r * ldw + j
+                    var x_re = w[unsafe_offset=words * ex]
+                    comptime if cplx:
+                        var x_im = w[unsafe_offset=words * ex + 1]
+                        v_re = x_re * scale_re - x_im * scale_im
+                        v_im = x_re * scale_im + x_im * scale_re
+                    else:
+                        v_re = x_re * scale_re
+                var e = w_off + r * ldw + c
+                comptime if cplx:
+                    w[unsafe_offset=2 * e]     = w[unsafe_offset=2 * e]     - (v_re * t_re - v_im * t_im)
+                    w[unsafe_offset=2 * e + 1] = w[unsafe_offset=2 * e + 1] - (v_re * t_im + v_im * t_re)
+                else:
+                    w[unsafe_offset=e] = w[unsafe_offset=e] - v_re * t_re
+                r += num_lanes
+        # column j must be read by all threads before it is overwritten
+        barrier()
+    # reflector vector and beta in column j
+    var r = r_begin + tid
+    while r < r_end:
+        var e = w_off + r * ldw + j
+        if r == j:
+            w[unsafe_offset=words * e] = beta
+            comptime if cplx:
+                w[unsafe_offset=words * e + 1] = 0
+        else:
+            comptime if cplx:
+                var x_re = w[unsafe_offset=2 * e]
+                var x_im = w[unsafe_offset=2 * e + 1]
+                w[unsafe_offset=2 * e]     = x_re * scale_re - x_im * scale_im
+                w[unsafe_offset=2 * e + 1] = x_re * scale_im + x_im * scale_re
+            else:
+                w[unsafe_offset=e] = w[unsafe_offset=e] * scale_re
+        r += T
+
+
+def _qr_larft_kernel[dtype: DType, cplx: Bool](
+    t: MutPointer[Scalar[dtype], MutAnyOrigin],
+    g: MutPointer[Scalar[dtype], MutAnyOrigin],
+    tau: MutPointer[Scalar[dtype], MutAnyOrigin],
+    j0_dev: Int64,
+    b_dev: Int64,
+    num_chunks_dev: Int64,
+    t_off_dev: Int64,
+):
+    """
+    Compute the upper triangular b x b matrix T of the compact WY representation (as in ?larft, forward and column-wise)
+    of the panel reflectors with factors tau[j0:j0+b] (single thread block), from the Gram matrix G = V^H V given as the sum
+    of the 'num_chunks' partial products G_k: b x b (row-major, stored consecutively in 'g'), via T[i, i] = tau_i and
+    T[0:i, i] = -tau_i T[0:i, 0:i] G[0:i, i]. T is stored with row stride _qr_panel_width at element offset 't_off' in 't'.
+    """
+    comptime T = _block_dim
+    comptime NB = _qr_panel_width
+    comptime words = 2 if cplx else 1
+    var g_re = unsafe_stack_allocation[NB * NB, Scalar[dtype], address_space=.SHARED]()
+    var g_im = unsafe_stack_allocation[NB * NB, Scalar[dtype], address_space=.SHARED]()
+    var ts_re = unsafe_stack_allocation[NB * NB, Scalar[dtype], address_space=.SHARED]()
+    var ts_im = unsafe_stack_allocation[NB * NB, Scalar[dtype], address_space=.SHARED]()
+
+    var tid = thread_idx.x
+    var j0 = Int(j0_dev)
+    var b = Int(b_dev)
+    var num_chunks = Int(num_chunks_dev)
+    var t_off = Int(t_off_dev)
+
+    var e = tid
+    while e < NB * NB:
+        var s = e // NB
+        var i = e - s * NB
+        var acc_re = Scalar[dtype](0)
+        var acc_im = Scalar[dtype](0)
+        if s < b and i < b:
+            for kc in range(num_chunks):
+                var ge = (kc * b + s) * b + i
+                acc_re += g[unsafe_offset=words * ge]
+                comptime if cplx:
+                    acc_im += g[unsafe_offset=words * ge + 1]
+        g_re[unsafe_offset=e] = acc_re
+        g_im[unsafe_offset=e] = acc_im
+        ts_re[unsafe_offset=e] = 0
+        ts_im[unsafe_offset=e] = 0
+        e += T
+    barrier()
+
+    for i in range(b):
+        var tau_re = tau[unsafe_offset=words * (j0 + i)]
+        var tau_im = Scalar[dtype](0)
+        comptime if cplx:
+            tau_im = tau[unsafe_offset=words * (j0 + i) + 1]
+        if tid < i:
+            var r = tid
+            var acc_re = Scalar[dtype](0)
+            var acc_im = Scalar[dtype](0)
+            for s in range(r, i):
+                var x_re = ts_re[unsafe_offset=r * NB + s]
+                var x_im = ts_im[unsafe_offset=r * NB + s]
+                var y_re = g_re[unsafe_offset=s * NB + i]
+                var y_im = g_im[unsafe_offset=s * NB + i]
+                acc_re += x_re * y_re - x_im * y_im
+                acc_im += x_re * y_im + x_im * y_re
+            ts_re[unsafe_offset=r * NB + i] = -(tau_re * acc_re - tau_im * acc_im)
+            ts_im[unsafe_offset=r * NB + i] = -(tau_re * acc_im + tau_im * acc_re)
+        if tid == 0:
+            ts_re[unsafe_offset=i * NB + i] = tau_re
+            ts_im[unsafe_offset=i * NB + i] = tau_im
+        # column i is completed before it is used in the next step
+        barrier()
+
+    e = tid
+    while e < NB * NB:
+        t[unsafe_offset=words * (t_off + e)] = ts_re[unsafe_offset=e]
+        comptime if cplx:
+            t[unsafe_offset=words * (t_off + e) + 1] = ts_im[unsafe_offset=e]
+        e += T
+
+
+def _qr_wy_x_kernel[dtype: DType, cplx: Bool, gram: Bool](
+    x: MutPointer[Scalar[dtype], MutAnyOrigin],
+    c: MutPointer[Scalar[dtype], MutAnyOrigin],
+    v: MutPointer[Scalar[dtype], MutAnyOrigin],
+    c_off_dev: Int64,
+    ldc_dev: Int64,
+    v_off_dev: Int64,
+    ldv_dev: Int64,
+    mr_dev: Int64,
+    nc_dev: Int64,
+    b_dev: Int64,
+    tiles_n_dev: Int64,
+    rows_chunk_dev: Int64,
+):
+    """
+    Partial products X_k = V[rows_k, :]^H C[rows_k, :] over chunks of 'rows_chunk' consecutive rows (chunk index k = block_idx.y),
+    with V: mr x b (see '_qr_v_entry'), C: mr x nc with entry (r, col) at element offset c_off + r*ldc + col, or C = V (nc = b)
+    if 'gram' is True, and X_k: b x nc (row-major) stored at element offset k*b*nc in 'x'. Each thread block computes a tile of X_k,
+    staging tiles of V and C in shared memory.
+    """
+    comptime TT = _cgemm_tile
+    comptime words = 2 if cplx else 1
+    var vs_re = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+    var vs_im = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+    var cs_re = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+    var cs_im = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+
+    var c_off = Int(c_off_dev)
+    var ldc = Int(ldc_dev)
+    var v_off = Int(v_off_dev)
+    var ldv = Int(ldv_dev)
+    var mr = Int(mr_dev)
+    var nc = Int(nc_dev)
+    var b = Int(b_dev)
+    var tiles_n = Int(tiles_n_dev)
+    var rows_chunk = Int(rows_chunk_dev)
+    var chunk = block_idx.y
+    var r_end = min(mr, (chunk + 1) * rows_chunk)
+    var tx = thread_idx.x
+    var ty = thread_idx.y
+    var tile = block_idx.x
+    var ti = tile // tiles_n
+    var tj = tile - ti * tiles_n
+    var row = ti * TT + ty
+    var col = tj * TT + tx
+
+    var acc_re = Scalar[dtype](0)
+    var acc_im = Scalar[dtype](0)
+    # the loop bounds are the same for all threads of the block (required for the barriers)
+    var r0 = chunk * rows_chunk
+    while r0 < r_end:
+        var r = r0 + ty
+        var vv = _qr_v_entry[dtype, cplx](v, v_off, ldv, r, ti * TT + tx, r_end, b)
+        vs_re[unsafe_offset=ty * TT + tx] = vv[0]
+        vs_im[unsafe_offset=ty * TT + tx] = vv[1]
+        var c_re = Scalar[dtype](0)
+        var c_im = Scalar[dtype](0)
+        comptime if gram:
+            var cv = _qr_v_entry[dtype, cplx](v, v_off, ldv, r, col, r_end, b)
+            c_re = cv[0]
+            c_im = cv[1]
+        else:
+            if r < r_end and col < nc:
+                var src = c_off + r * ldc + col
+                c_re = c[unsafe_offset=words * src]
+                comptime if cplx:
+                    c_im = c[unsafe_offset=words * src + 1]
+        cs_re[unsafe_offset=ty * TT + tx] = c_re
+        cs_im[unsafe_offset=ty * TT + tx] = c_im
+        barrier()
+        comptime for rr in range(TT):
+            var a_re = vs_re[unsafe_offset=rr * TT + ty]
+            var y_re = cs_re[unsafe_offset=rr * TT + tx]
+            comptime if cplx:
+                var a_im = vs_im[unsafe_offset=rr * TT + ty]
+                var y_im = cs_im[unsafe_offset=rr * TT + tx]
+                # conj(a) * y
+                acc_re += a_re * y_re + a_im * y_im
+                acc_im += a_re * y_im - a_im * y_re
+            else:
+                acc_re += a_re * y_re
+        barrier()
+        r0 += TT
+
+    if row < b and col < nc:
+        var dst = (chunk * b + row) * nc + col
+        x[unsafe_offset=words * dst] = acc_re
+        comptime if cplx:
+            x[unsafe_offset=words * dst + 1] = acc_im
+
+
+def _qr_wy_y_kernel[dtype: DType, cplx: Bool, adjoint_t: Bool](
+    y: MutPointer[Scalar[dtype], MutAnyOrigin],
+    x: MutPointer[Scalar[dtype], MutAnyOrigin],
+    t: MutPointer[Scalar[dtype], MutAnyOrigin],
+    t_off_dev: Int64,
+    b_dev: Int64,
+    nc_dev: Int64,
+    num_chunks_dev: Int64,
+):
+    """
+    Y = op(T) X with op(T) = T^H if 'adjoint_t' is True and op(T) = T otherwise, where T: b x b is stored with row stride
+    _qr_panel_width at element offset 't_off', X = sum_k X_k is the sum of the 'num_chunks' partial products X_k: b x nc
+    (row-major, stored consecutively), and Y: b x nc (row-major); one thread per entry of Y.
+    """
+    comptime NB = _qr_panel_width
+    comptime words = 2 if cplx else 1
+    var t_off = Int(t_off_dev)
+    var b = Int(b_dev)
+    var nc = Int(nc_dev)
+    var num_chunks = Int(num_chunks_dev)
+    var idx = global_idx.x
+    if idx >= b * nc:
+        return
+    var i = idx // nc
+    var col = idx - i * nc
+    var acc_re = Scalar[dtype](0)
+    var acc_im = Scalar[dtype](0)
+    for s in range(b):
+        var te: Int
+        comptime if adjoint_t:
+            te = t_off + s * NB + i
+        else:
+            te = t_off + i * NB + s
+        var t_re = t[unsafe_offset=words * te]
+        var x_re = Scalar[dtype](0)
+        var x_im = Scalar[dtype](0)
+        for kc in range(num_chunks):
+            var xe = (kc * b + s) * nc + col
+            x_re += x[unsafe_offset=words * xe]
+            comptime if cplx:
+                x_im += x[unsafe_offset=words * xe + 1]
+        comptime if cplx:
+            var t_im = t[unsafe_offset=words * te + 1]
+            comptime if adjoint_t:
+                t_im = -t_im
+            acc_re += t_re * x_re - t_im * x_im
+            acc_im += t_re * x_im + t_im * x_re
+        else:
+            acc_re += t_re * x_re
+    y[unsafe_offset=words * idx] = acc_re
+    comptime if cplx:
+        y[unsafe_offset=words * idx + 1] = acc_im
+
+
+def _qr_wy_update_kernel[dtype: DType, cplx: Bool](
+    c: MutPointer[Scalar[dtype], MutAnyOrigin],
+    v: MutPointer[Scalar[dtype], MutAnyOrigin],
+    y: MutPointer[Scalar[dtype], MutAnyOrigin],
+    c_off_dev: Int64,
+    ldc_dev: Int64,
+    v_off_dev: Int64,
+    ldv_dev: Int64,
+    mr_dev: Int64,
+    nc_dev: Int64,
+    b_dev: Int64,
+    tiles_n_dev: Int64,
+):
+    """
+    C <- C - V Y, with V: mr x b (see '_qr_v_entry'), Y: b x nc (row-major) and C: mr x nc with entry (r, col) at element offset
+    c_off + r*ldc + col. Each thread block updates a tile of C, staging tiles of V and Y in shared memory.
+    """
+    comptime TT = _cgemm_tile
+    comptime words = 2 if cplx else 1
+    var vs_re = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+    var vs_im = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+    var ys_re = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+    var ys_im = unsafe_stack_allocation[TT * TT, Scalar[dtype], address_space=.SHARED]()
+
+    var c_off = Int(c_off_dev)
+    var ldc = Int(ldc_dev)
+    var v_off = Int(v_off_dev)
+    var ldv = Int(ldv_dev)
+    var mr = Int(mr_dev)
+    var nc = Int(nc_dev)
+    var b = Int(b_dev)
+    var tiles_n = Int(tiles_n_dev)
+    var tx = thread_idx.x
+    var ty = thread_idx.y
+    var tile = block_idx.x
+    var ti = tile // tiles_n
+    var tj = tile - ti * tiles_n
+    var row = ti * TT + ty
+    var col = tj * TT + tx
+
+    var acc_re = Scalar[dtype](0)
+    var acc_im = Scalar[dtype](0)
+    # the loop bounds are the same for all threads of the block (required for the barriers)
+    var i0 = 0
+    while i0 < b:
+        var vv = _qr_v_entry[dtype, cplx](v, v_off, ldv, row, i0 + tx, mr, b)
+        vs_re[unsafe_offset=ty * TT + tx] = vv[0]
+        vs_im[unsafe_offset=ty * TT + tx] = vv[1]
+        var y_re = Scalar[dtype](0)
+        var y_im = Scalar[dtype](0)
+        if i0 + ty < b and col < nc:
+            var src = (i0 + ty) * nc + col
+            y_re = y[unsafe_offset=words * src]
+            comptime if cplx:
+                y_im = y[unsafe_offset=words * src + 1]
+        ys_re[unsafe_offset=ty * TT + tx] = y_re
+        ys_im[unsafe_offset=ty * TT + tx] = y_im
+        barrier()
+        comptime for ii in range(TT):
+            var a_re = vs_re[unsafe_offset=ty * TT + ii]
+            var z_re = ys_re[unsafe_offset=ii * TT + tx]
+            comptime if cplx:
+                var a_im = vs_im[unsafe_offset=ty * TT + ii]
+                var z_im = ys_im[unsafe_offset=ii * TT + tx]
+                acc_re += a_re * z_re - a_im * z_im
+                acc_im += a_re * z_im + a_im * z_re
+            else:
+                acc_re += a_re * z_re
+        barrier()
+        i0 += TT
+
+    if row < mr and col < nc:
+        var dst = c_off + row * ldc + col
+        c[unsafe_offset=words * dst] = c[unsafe_offset=words * dst] - acc_re
+        comptime if cplx:
+            c[unsafe_offset=words * dst + 1] = c[unsafe_offset=words * dst + 1] - acc_im
+
+
+def _qr_extract_r_kernel[dtype: DType, cplx: Bool](
+    r: MutPointer[Scalar[dtype], MutAnyOrigin],
+    w: MutPointer[Scalar[dtype], MutAnyOrigin],
+    l_dev: Int64,
+    n_dev: Int64,
+):
+    """
+    R (l x n) <- upper triangular part of the first l rows of the factorized matrix W (m x n), zero below the diagonal.
+    """
+    comptime words = 2 if cplx else 1
+    var l = Int(l_dev)
+    var n = Int(n_dev)
+    var idx = global_idx.x
+    if idx >= l * n:
+        return
+    var row = idx // n
+    var col = idx - row * n
+    comptime for c in range(words):
+        r[unsafe_offset=words * idx + c] = w[unsafe_offset=words * idx + c] if col >= row else 0
+
+
+def _qr_flip_adjoint_kernel[dtype: DType, cplx: Bool](
+    dst: MutPointer[Scalar[dtype], MutAnyOrigin],
+    src: MutPointer[Scalar[dtype], MutAnyOrigin],
+    rows_dev: Int64,
+    cols_dev: Int64,
+    tiles_dev: Int64,
+):
+    """
+    D (cols x rows) <- J S^H J for S: rows x cols, i.e., D[i, j] = conj(S[rows-1-j, cols-1-i]). Each thread block handles a tile
+    of D (with 'tiles' tiles per row of D), staged in shared memory such that both the reads of S and the writes of D are coalesced.
+    """
+    comptime TT = _cgemm_tile
+    comptime words = 2 if cplx else 1
+    # padded row length to avoid shared memory bank conflicts
+    var ts_re = unsafe_stack_allocation[TT * (TT + 1), Scalar[dtype], address_space=.SHARED]()
+    var ts_im = unsafe_stack_allocation[TT * (TT + 1), Scalar[dtype], address_space=.SHARED]()
+    var rows = Int(rows_dev)
+    var cols = Int(cols_dev)
+    var tiles = Int(tiles_dev)
+    var tx = thread_idx.x
+    var ty = thread_idx.y
+    var bi = block_idx.x // tiles
+    var bj = block_idx.x - bi * tiles
+    # load: consecutive threads read consecutive entries of a row of S, i.e., decreasing rows i of D
+    var i = bi * TT + (TT - 1 - tx)
+    var j = bj * TT + ty
+    if i < cols and j < rows:
+        var e = (rows - 1 - j) * cols + (cols - 1 - i)
+        ts_re[unsafe_offset=ty * (TT + 1) + tx] = src[unsafe_offset=words * e]
+        comptime if cplx:
+            ts_im[unsafe_offset=ty * (TT + 1) + tx] = -src[unsafe_offset=words * e + 1]
+    barrier()
+    # store: consecutive threads write consecutive entries of a row of D
+    i = bi * TT + ty
+    j = bj * TT + tx
+    if i < cols and j < rows:
+        var t = tx * (TT + 1) + (TT - 1 - ty)
+        var idx = i * rows + j
+        dst[unsafe_offset=words * idx] = ts_re[unsafe_offset=t]
+        comptime if cplx:
+            dst[unsafe_offset=words * idx + 1] = ts_im[unsafe_offset=t]
+
+
+def _qr_flip_adjoint[dtype: DType, cplx: Bool](
+    context: DeviceContext, dst_buf: DeviceBuffer[dtype], src_buf: DeviceBuffer[dtype], rows: Int, cols: Int,
+) raises:
+    """
+    Enqueue D (cols x rows) <- J S^H J for S: rows x cols (see '_qr_flip_adjoint_kernel').
+    """
+    comptime TT = _cgemm_tile
+    var tiles_i = (cols + TT - 1) // TT
+    var tiles_j = (rows + TT - 1) // TT
+    context.enqueue_function[_qr_flip_adjoint_kernel[dtype, cplx]](
+        dst_buf, src_buf, Int64(rows), Int64(cols), Int64(tiles_j), grid_dim=tiles_i * tiles_j, block_dim=(TT, TT))
+
+
+def _qr_identity_kernel[dtype: DType, cplx: Bool](
+    q: MutPointer[Scalar[dtype], MutAnyOrigin],
+    m_dev: Int64,
+    l_dev: Int64,
+):
+    """
+    Q (m x l) <- first l columns of the m x m identity matrix.
+    """
+    comptime words = 2 if cplx else 1
+    var m = Int(m_dev)
+    var l = Int(l_dev)
+    var idx = global_idx.x
+    if idx >= m * l:
+        return
+    var row = idx // l
+    var col = idx - row * l
+    q[unsafe_offset=words * idx] = 1 if row == col else 0
+    comptime if cplx:
+        q[unsafe_offset=words * idx + 1] = 0
+
+
+def _qr_row_chunks(mr: Int, tiles: Int) -> Int:
+    """
+    Number of rows per chunk for the partial products V^H C of '_qr_wy_x_kernel' with 'tiles' output tiles: tall matrices
+    are split into chunks (of at least _qr_min_chunk_rows rows) such that about _qr_target_blocks thread blocks are launched.
+    """
+    comptime TT = _cgemm_tile
+    var num_chunks = max(1, min((_qr_target_blocks + tiles - 1) // tiles, mr // _qr_min_chunk_rows))
+    var rows_chunk = (mr + num_chunks - 1) // num_chunks
+    return ((rows_chunk + TT - 1) // TT) * TT
+
+
+def _qr_wy_apply[dtype: DType, cplx: Bool, adjoint_t: Bool](
+    context: DeviceContext, c_buf: DeviceBuffer[dtype], c_off: Int, ldc: Int, v_buf: DeviceBuffer[dtype], v_off: Int, ldv: Int,
+    mr: Int, nc: Int, b: Int, t_buf: DeviceBuffer[dtype], t_off: Int, x_buf: DeviceBuffer[dtype], y_buf: DeviceBuffer[dtype],
+) raises:
+    """
+    Enqueue C <- (I - V op(T) V^H) C with op(T) = T^H if 'adjoint_t' is True and op(T) = T otherwise (three kernel launches),
+    using the temporary arrays X of at least b x (nc + _qr_target_blocks * _cgemm_tile) entries and Y of at least b x nc entries.
+    """
+    comptime TT = _cgemm_tile
+    var tiles_n = (nc + TT - 1) // TT
+    var tiles_b = (b + TT - 1) // TT
+    var tiles_m = (mr + TT - 1) // TT
+    var rows_chunk = _qr_row_chunks(mr, tiles_b * tiles_n)
+    var num_chunks = (mr + rows_chunk - 1) // rows_chunk
+    context.enqueue_function[_qr_wy_x_kernel[dtype, cplx, False]](
+        x_buf, c_buf, v_buf, Int64(c_off), Int64(ldc), Int64(v_off), Int64(ldv), Int64(mr), Int64(nc), Int64(b), Int64(tiles_n),
+        Int64(rows_chunk), grid_dim=(tiles_b * tiles_n, num_chunks), block_dim=(TT, TT))
+    context.enqueue_function[_qr_wy_y_kernel[dtype, cplx, adjoint_t]](
+        y_buf, x_buf, t_buf, Int64(t_off), Int64(b), Int64(nc), Int64(num_chunks),
+        grid_dim=_num_blocks(b * nc), block_dim=_block_dim)
+    context.enqueue_function[_qr_wy_update_kernel[dtype, cplx]](
+        c_buf, v_buf, y_buf, Int64(c_off), Int64(ldc), Int64(v_off), Int64(ldv), Int64(mr), Int64(nc), Int64(b), Int64(tiles_n),
+        grid_dim=tiles_m * tiles_n, block_dim=(TT, TT))
+
+
+def _qr_blocked[dtype: DType, cplx: Bool, rq: Bool](
+    ctx: Handle, complete: Bool, m_in: Int64, n_in: Int64, a_mat: Handle, q_mat: Handle, r_mat: Handle,
+) raises -> c_int where dtype.is_floating_point():
+    """
+    Blocked QR decomposition of the m x n matrix A (see the section description above); 'dtype' is the real data type of the entries
+    (or of their real and imaginary parts if 'cplx' is True). If 'rq' is True, the RQ decomposition A = R Q of the matrix A
+    with dimensions (n, m) is computed instead, via the QR decomposition B = Q' R' of B = J A^H J (m x n) and the reversed
+    adjoints R = J R'^H J and Q = J Q'^H J (see the description of the batched QR decomposition), using temporary matrices for Q' and R'.
+    """
+    comptime NB = _qr_panel_width
+    comptime TT = _cgemm_tile
+    comptime words = 2 if cplx else 1
+    ref context = _context(ctx)
+    if m_in <= 0 or n_in <= 0:
+        raise Error("matrix dimensions must be positive")
+    var m = Int(m_in)
+    var n = Int(n_in)
+    comptime if rq:
+        # decompose B = J A^H J with dimensions (n, m)
+        swap(m, n)
+    var k = min(m, n)
+    var l = m if complete else k
+    var a_buf = _borrow_buffer[dtype](context, a_mat, words * m * n)
+    var q_buf = _borrow_buffer[dtype](context, q_mat, words * m * l)
+    var r_buf = _borrow_buffer[dtype](context, r_mat, words * l * n)
+    # temporary GPU buffers (released in stream order after the kernels): working copy of A, factors tau,
+    # T matrices of all panels, and intermediate products of the block reflector updates
+    var num_panels = (k + NB - 1) // NB
+    var w_buf = context.enqueue_create_buffer[dtype](words * m * n)
+    var tau_buf = context.enqueue_create_buffer[dtype](words * k)
+    var t_buf = context.enqueue_create_buffer[dtype](words * num_panels * NB * NB)
+    var x_buf = context.enqueue_create_buffer[dtype](words * NB * (max(n, l) + _qr_target_blocks * _cgemm_tile))
+    var y_buf = context.enqueue_create_buffer[dtype](words * NB * max(n, l))
+    var p_buf = context.enqueue_create_buffer[dtype](words * NB * (_qr_max_panel_chunks + 1))
+    comptime if rq:
+        _qr_flip_adjoint[dtype, cplx](context, w_buf, a_buf, n, m)
+    else:
+        context.enqueue_copy(w_buf, a_buf)
+
+    # factorization: panels and trailing matrix updates C <- (I - V T V^H)^H C
+    for p in range(num_panels):
+        var j0 = p * NB
+        var b = min(NB, k - j0)
+        var mr = m - j0
+        if mr < _qr_multiblock_panel_rows:
+            context.enqueue_function[_qr_panel_kernel[dtype, cplx]](
+                w_buf, tau_buf, Int64(j0), Int64(b), Int64(m), Int64(n), grid_dim=1, block_dim=_block_dim)
+        else:
+            # tall panel: two multi-block kernel launches per column
+            var rows_chunk_p = max(_qr_min_chunk_rows, (mr + _qr_max_panel_chunks - 1) // _qr_max_panel_chunks)
+            var num_chunks_p = (mr + rows_chunk_p - 1) // rows_chunk_p
+            for j in range(b):
+                context.enqueue_function[_qr_col_dot_kernel[dtype, cplx]](
+                    p_buf, w_buf, Int64(j0 * n + j0), Int64(n), Int64(mr), Int64(j), Int64(b), Int64(rows_chunk_p),
+                    grid_dim=num_chunks_p, block_dim=_block_dim)
+                context.enqueue_function[_qr_col_update_kernel[dtype, cplx]](
+                    w_buf, tau_buf, p_buf, Int64(j0 * n + j0), Int64(n), Int64(mr), Int64(j), Int64(b), Int64(rows_chunk_p), Int64(j0),
+                    grid_dim=num_chunks_p, block_dim=_block_dim)
+        # T matrix from the Gram matrix V^H V (partial products over row chunks, stored in X)
+        var tiles_b = (b + TT - 1) // TT
+        var rows_chunk = _qr_row_chunks(m - j0, tiles_b * tiles_b)
+        var num_chunks = (m - j0 + rows_chunk - 1) // rows_chunk
+        context.enqueue_function[_qr_wy_x_kernel[dtype, cplx, True]](
+            x_buf, w_buf, w_buf, Int64(0), Int64(0), Int64(j0 * n + j0), Int64(n), Int64(m - j0), Int64(b), Int64(b), Int64(tiles_b),
+            Int64(rows_chunk), grid_dim=(tiles_b * tiles_b, num_chunks), block_dim=(TT, TT))
+        context.enqueue_function[_qr_larft_kernel[dtype, cplx]](
+            t_buf, x_buf, tau_buf, Int64(j0), Int64(b), Int64(num_chunks), Int64(p * NB * NB), grid_dim=1, block_dim=_block_dim)
+        var nc = n - j0 - b
+        if nc > 0:
+            _qr_wy_apply[dtype, cplx, True](context, w_buf, j0 * n + j0 + b, n, w_buf, j0 * n + j0, n, m - j0, nc, b, t_buf, p * NB * NB, x_buf, y_buf)
+
+    # in the RQ case, R' and Q' are formed in temporary matrices
+    var rf_buf = r_buf
+    var qf_buf = q_buf
+    comptime if rq:
+        rf_buf = context.enqueue_create_buffer[dtype](words * l * n)
+        qf_buf = context.enqueue_create_buffer[dtype](words * m * l)
+
+    context.enqueue_function[_qr_extract_r_kernel[dtype, cplx]](
+        rf_buf, w_buf, Int64(l), Int64(n), grid_dim=_num_blocks(l * n), block_dim=_block_dim)
+
+    # Q: apply the blocks I - V T V^H in reverse order to the first l columns of the identity matrix
+    # (columns of Q before j0 are not affected by the block of panel p)
+    context.enqueue_function[_qr_identity_kernel[dtype, cplx]](
+        qf_buf, Int64(m), Int64(l), grid_dim=_num_blocks(m * l), block_dim=_block_dim)
+    for pr in range(num_panels):
+        var p = num_panels - 1 - pr
+        var j0 = p * NB
+        var b = min(NB, k - j0)
+        _qr_wy_apply[dtype, cplx, False](context, qf_buf, j0 * l + j0, l, w_buf, j0 * n + j0, n, m - j0, l - j0, b, t_buf, p * NB * NB, x_buf, y_buf)
+
+    comptime if rq:
+        # R = J R'^H J (n x l) and Q = J Q'^H J (l x m)
+        _qr_flip_adjoint[dtype, cplx](context, r_buf, rf_buf, l, n)
+        _qr_flip_adjoint[dtype, cplx](context, q_buf, qf_buf, m, l)
+    return 0
+
+
+@export("mojo_gpu_qr")
+def qr(ctx: Handle, dtype: c_int, complete: c_int, m: Int64, n: Int64, a: Handle, q: Handle, r: Handle) abi("C") -> c_int:
+    """
+    Blocked QR decomposition A = Q R of a single m x n matrix, dispatched according to the numeric data type 'dtype';
+    see the section description above and 'gpu_linalg.h'.
+    """
+    var cm = complete != 0
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _qr_blocked[DType.float32, False, False](ctx, cm, m, n, a, q, r)
+        if dtype == CT_DOUBLE_REAL:
+            return _qr_blocked[DType.float64, False, False](ctx, cm, m, n, a, q, r)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _qr_blocked[DType.float32, True, False](ctx, cm, m, n, a, q, r)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _qr_blocked[DType.float64, True, False](ctx, cm, m, n, a, q, r)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU QR decomposition failed:", e)
+        return -1
+
+
+@export("mojo_gpu_rq")
+def rq(ctx: Handle, dtype: c_int, complete: c_int, m: Int64, n: Int64, a: Handle, r: Handle, q: Handle) abi("C") -> c_int:
+    """
+    Blocked RQ decomposition A = R Q of a single m x n matrix, dispatched according to the numeric data type 'dtype';
+    see the section descriptions above and 'gpu_linalg.h'.
+    """
+    var cm = complete != 0
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _qr_blocked[DType.float32, False, True](ctx, cm, m, n, a, q, r)
+        if dtype == CT_DOUBLE_REAL:
+            return _qr_blocked[DType.float64, False, True](ctx, cm, m, n, a, q, r)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _qr_blocked[DType.float32, True, True](ctx, cm, m, n, a, q, r)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _qr_blocked[DType.float64, True, True](ctx, cm, m, n, a, q, r)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU RQ decomposition failed:", e)
         return -1

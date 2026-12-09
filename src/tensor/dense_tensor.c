@@ -3267,6 +3267,17 @@ int dense_tensor_qr_host(const enum numeric_type dtype, const ct_long m, const c
 }
 
 
+#ifdef CT_ENABLE_GPU
+
+/// \brief Size m * max(n, l) * min(m, n) of a single m x n matrix up to which its QR decomposition is computed by a single
+/// GPU thread block (with l the number of columns of Q), instead of the blocked algorithm using several kernel launches per panel.
+/// The RQ decomposition of an m x n matrix uses the same threshold, with the size measure of the QR decomposition
+/// of the reversed adjoint n x m matrix, by which it is computed.
+static const ct_long gpu_qr_max_size_single = 1 << 14;
+
+#endif
+
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Compute the QR decomposition of the matrix 'a', and store the result in 'q' and 'r', which must have been allocated beforehand.
@@ -3302,36 +3313,26 @@ int dense_tensor_qr_fill(const struct dense_tensor* restrict a, const enum qr_mo
 	assert(a->ctx == q->ctx);
 	assert(a->ctx == r->ctx);
 
-	// download the matrix 'a' to host memory, compute the QR decomposition on the CPU, and upload the result
-	const size_t dtype_size = sizeof_numeric_type(a->dtype);
-	void* a_host = ct_malloc(m * n * dtype_size);
-	void* q_host = ct_malloc(m * l * dtype_size);
-	void* r_host = ct_malloc(l * n * dtype_size);
-
-	int ret = mojo_gpu_tensor_download(a->ctx, a->data, m * n * dtype_size, a_host);
-	if (ret < 0) {
-		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
-		ret = -3;
-	}
-	else
+	if (m * lmax(n, l) * k <= gpu_qr_max_size_single)
 	{
-		ret = dense_tensor_qr_host(a->dtype, m, n, mode, a_host, q_host, r_host);
-		if (ret == 0)
-		{
-			const int ret_q = mojo_gpu_tensor_upload(q->ctx, q->data, m * l * dtype_size, q_host);
-			const int ret_r = mojo_gpu_tensor_upload(r->ctx, r->data, l * n * dtype_size, r_host);
-			if (ret_q < 0 || ret_r < 0) {
-				logerror("uploading tensor to GPU failed, return values: %i, %i\n", ret_q, ret_r);
-				ret = -3;
-			}
+		// small matrix: QR decomposition by a single thread block
+		const ct_long info[5] = { 0, 0, 0, m, n };
+		const int ret = mojo_gpu_qr_batched(a->ctx, a->dtype, mode == QR_COMPLETE, 1, info, a->data, q->data, r->data);
+		if (ret < 0) {
+			logerror("QR decomposition on GPU failed, return value: %i\n", ret);
+			return -3;
 		}
+		return 0;
 	}
 
-	ct_free(r_host);
-	ct_free(q_host);
-	ct_free(a_host);
+	// larger matrix: blocked QR decomposition on the GPU
+	const int ret = mojo_gpu_qr(a->ctx, a->dtype, mode == QR_COMPLETE, m, n, a->data, q->data, r->data);
+	if (ret < 0) {
+		logerror("QR decomposition on GPU failed, return value: %i\n", ret);
+		return -3;
+	}
 
-	return ret;
+	return 0;
 
 	#endif
 }
@@ -3814,36 +3815,27 @@ int dense_tensor_rq_fill(const struct dense_tensor* restrict a, const enum qr_mo
 	assert(a->ctx == r->ctx);
 	assert(a->ctx == q->ctx);
 
-	// download the matrix 'a' to host memory, compute the RQ decomposition on the CPU, and upload the result
-	const size_t dtype_size = sizeof_numeric_type(a->dtype);
-	void* a_host = ct_malloc(m * n * dtype_size);
-	void* r_host = ct_malloc(m * l * dtype_size);
-	void* q_host = ct_malloc(l * n * dtype_size);
-
-	int ret = mojo_gpu_tensor_download(a->ctx, a->data, m * n * dtype_size, a_host);
-	if (ret < 0) {
-		logerror("downloading tensor from GPU failed, return value: %i\n", ret);
-		ret = -3;
-	}
-	else
+	// same size measure as for the QR decomposition, which is computed for the reversed adjoint n x m matrix
+	if (n * lmax(m, l) * k <= gpu_qr_max_size_single)
 	{
-		ret = dense_tensor_rq_host(a->dtype, m, n, mode, a_host, r_host, q_host);
-		if (ret == 0)
-		{
-			const int ret_r = mojo_gpu_tensor_upload(r->ctx, r->data, m * l * dtype_size, r_host);
-			const int ret_q = mojo_gpu_tensor_upload(q->ctx, q->data, l * n * dtype_size, q_host);
-			if (ret_r < 0 || ret_q < 0) {
-				logerror("uploading tensor to GPU failed, return values: %i, %i\n", ret_r, ret_q);
-				ret = -3;
-			}
+		// small matrix: RQ decomposition by a single thread block
+		const ct_long info[5] = { 0, 0, 0, m, n };
+		const int ret = mojo_gpu_rq_batched(a->ctx, a->dtype, mode == QR_COMPLETE, 1, info, a->data, r->data, q->data);
+		if (ret < 0) {
+			logerror("RQ decomposition on GPU failed, return value: %i\n", ret);
+			return -3;
 		}
+		return 0;
 	}
 
-	ct_free(q_host);
-	ct_free(r_host);
-	ct_free(a_host);
+	// larger matrix: blocked RQ decomposition on the GPU
+	const int ret = mojo_gpu_rq(a->ctx, a->dtype, mode == QR_COMPLETE, m, n, a->data, r->data, q->data);
+	if (ret < 0) {
+		logerror("RQ decomposition on GPU failed, return value: %i\n", ret);
+		return -3;
+	}
 
-	return ret;
+	return 0;
 
 	#endif
 }
