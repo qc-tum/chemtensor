@@ -103,6 +103,12 @@ int mojo_gpu_silu(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long 
 /// this function waits for the computation to complete (since the result is returned in host memory). For n <= 0, the result is zero.
 int mojo_gpu_nrm2(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, double* result);
 
+/// \brief Compute the inner product <x, y> = sum_i conj(x_i) y_i of the vectors x and y of length n (as BLAS ?dot for real
+/// and ?dotc for complex vectors, with unit strides), and store it as scalar of type 'dtype' in host memory 'result'.
+/// The partial sums are combined in double precision. As 'mojo_gpu_nrm2', this function waits for the computation to complete.
+/// For n <= 0, the result is zero.
+int mojo_gpu_dot(mojo_gpu_context* ctx, const enum numeric_type dtype, ct_long n, const mojo_gpu_tensor* x, const mojo_gpu_tensor* y, void* result);
+
 /// \brief Count the non-zero entries of the vector x of length n, and store the count in host memory 'result'.
 /// A complex entry is non-zero if its real or imaginary part is non-zero; NaN entries count as non-zero.
 /// As for 'mojo_gpu_nrm2', this function waits for the computation to complete. For n <= 0, the result is zero.

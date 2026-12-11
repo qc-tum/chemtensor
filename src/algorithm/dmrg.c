@@ -23,27 +23,24 @@ struct local_hamiltonian_data
 };
 
 
+#ifndef CT_ENABLE_GPU
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Apply the site-local Hamiltonian operator to the vector 'v' (entries of the local MPS tensor, including padding entries)
-/// and store the result in 'ret'. Both vectors reside in host memory. If GPU support is enabled, 'v' is uploaded to the
-/// GPU memory of the tensor 'hdata->a', the local Hamiltonian is applied on the GPU, and the result is downloaded to 'ret'.
+/// and store the result in 'ret'.
 ///
-static void apply_local_hamiltonian_host_vector(struct local_hamiltonian_data* hdata, const void* restrict v, void* restrict ret)
+static void apply_local_hamiltonian_vector(struct local_hamiltonian_data* hdata, const void* restrict v, void* restrict ret)
 {
-	#ifndef CT_ENABLE_GPU
 	// interpret input vector as MPS tensor entries
 	block_sparse_tensor_redirect_data_pointer(hdata->a, (void*)v);
-	#else
-	block_sparse_tensor_copy_from_host(v, hdata->a);
-	#endif
 
 	struct block_sparse_tensor ha;
 	apply_local_hamiltonian(hdata->a, hdata->w, hdata->l, hdata->r, &ha);
 	assert(ha.dtype == hdata->a->dtype);
 	assert(ha.nelem == hdata->a->nelem);
 
-	block_sparse_tensor_copy_to_host(&ha, ret);
+	memcpy(ret, ha.data, ha.nelem * sizeof_numeric_type(ha.dtype));
 
 	delete_block_sparse_tensor(&ha);
 }
@@ -64,7 +61,7 @@ static void apply_local_hamiltonian_wrapper_s(const ct_long n, const void* restr
 
 	assert(hdata->a->dtype == CT_SINGLE_REAL);
 	assert(hdata->a->nelem == n);
-	apply_local_hamiltonian_host_vector(hdata, v, ret);
+	apply_local_hamiltonian_vector(hdata, v, ret);
 }
 
 
@@ -83,7 +80,7 @@ static void apply_local_hamiltonian_wrapper_d(const ct_long n, const void* restr
 
 	assert(hdata->a->dtype == CT_DOUBLE_REAL);
 	assert(hdata->a->nelem == n);
-	apply_local_hamiltonian_host_vector(hdata, v, ret);
+	apply_local_hamiltonian_vector(hdata, v, ret);
 }
 
 
@@ -102,7 +99,7 @@ static void apply_local_hamiltonian_wrapper_c(const ct_long n, const void* restr
 
 	assert(hdata->a->dtype == CT_SINGLE_COMPLEX);
 	assert(hdata->a->nelem == n);
-	apply_local_hamiltonian_host_vector(hdata, v, ret);
+	apply_local_hamiltonian_vector(hdata, v, ret);
 }
 
 
@@ -121,8 +118,40 @@ static void apply_local_hamiltonian_wrapper_z(const ct_long n, const void* restr
 
 	assert(hdata->a->dtype == CT_DOUBLE_COMPLEX);
 	assert(hdata->a->nelem == n);
-	apply_local_hamiltonian_host_vector(hdata, v, ret);
+	apply_local_hamiltonian_vector(hdata, v, ret);
 }
+
+#else
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Wrapper function for applying a site-local Hamiltonian operator to the vector 'v' (entries of the local MPS tensor,
+/// including padding entries) in GPU memory, storing the result in 'ret' (GPU memory), required for the GPU Lanczos iteration.
+///
+static void apply_local_hamiltonian_wrapper_gpu(const ct_long n, const void* restrict data, const mojo_gpu_tensor* v, mojo_gpu_tensor* ret)
+{
+	// suppress unused parameter warning
+	#ifdef NDEBUG
+	(void)n;
+	#endif
+
+	struct local_hamiltonian_data* hdata = (struct local_hamiltonian_data*)data;
+	assert(hdata->a->nelem == n);
+
+	// interpret input vector as MPS tensor entries
+	block_sparse_tensor_redirect_data_pointer(hdata->a, (void*)v);
+
+	struct block_sparse_tensor ha;
+	apply_local_hamiltonian(hdata->a, hdata->w, hdata->l, hdata->r, &ha);
+	assert(ha.dtype == hdata->a->dtype);
+	assert(ha.nelem == hdata->a->nelem);
+
+	mojo_gpu_tensor_memcpy(ha.ctx, ret, ha.data, ha.nelem * sizeof_numeric_type(ha.dtype));
+
+	delete_block_sparse_tensor(&ha);
+}
+
+#endif
 
 
 //________________________________________________________________________________________________________________________
@@ -136,29 +165,19 @@ static int minimize_local_energy(const struct block_sparse_tensor* restrict w, c
 	assert(w->dtype == r->dtype);
 	assert(w->dtype == a_start->dtype);
 
-	#ifndef CT_ENABLE_GPU
 	// note: 'a_iter' shares the blocks with 'a_start'; redirecting the data pointer of 'a_iter'
 	// also affects the block data pointers of 'a_start', which are restored at the end
 	struct block_sparse_tensor a_iter = *a_start;  // copy internal data pointers (data pointer will be redirected to the Lanczos vectors)
-	// Lanczos iteration operates directly on the tensor entries
+	// Lanczos iteration operates directly on the tensor entries (in GPU memory if GPU support is enabled)
 	const void* vstart = a_start->data;
-	#else
-	// the Lanczos iteration runs on the host; the local Hamiltonian is applied on the GPU,
-	// using 'a_iter' as GPU buffer for the Lanczos vectors
-	struct block_sparse_tensor a_iter;
-	allocate_block_sparse_tensor_like(a_start, &a_iter);
-	void* vstart = ct_malloc(a_start->nelem * sizeof_numeric_type(a_start->dtype));
-	block_sparse_tensor_copy_to_host(a_start, vstart);
-	void* u_ritz = ct_malloc(a_start->nelem * sizeof_numeric_type(a_start->dtype));
-	#endif
 	struct local_hamiltonian_data hdata = { .w = w, .l = l, .r = r, .a = &a_iter };
 
 	allocate_block_sparse_tensor_like(a_start, a_opt);
-	#ifndef CT_ENABLE_GPU
 	void* u_ritz = a_opt->data;
-	#endif
 
 	int ret = 0;
+
+	#ifndef CT_ENABLE_GPU
 
 	switch (a_start->dtype)
 	{
@@ -197,17 +216,14 @@ static int minimize_local_energy(const struct block_sparse_tensor* restrict w, c
 		}
 	}
 
-	#ifndef CT_ENABLE_GPU
+	#else
+
+	ret = eigensystem_krylov_symmetric_gpu(a_start->ctx, a_start->dtype, a_start->nelem, apply_local_hamiltonian_wrapper_gpu, &hdata, vstart, maxiter, 1, en_min, u_ritz);
+
+	#endif
+
 	// restore the block data pointers of 'a_start'
 	block_sparse_tensor_redirect_data_pointer(&a_iter, a_start->data);
-	#else
-	if (ret >= 0) {
-		block_sparse_tensor_copy_from_host(u_ritz, a_opt);
-	}
-	ct_free(u_ritz);
-	ct_free(vstart);
-	delete_block_sparse_tensor(&a_iter);
-	#endif
 
 	return ret;
 }

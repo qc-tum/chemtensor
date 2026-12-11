@@ -345,6 +345,44 @@ static inline void numeric_from_double(const double x, const enum numeric_type d
 
 //________________________________________________________________________________________________________________________
 ///
+/// \brief Convert the double complex number 'x' to the specified type and store result in 'alpha'.
+/// For real data types, only the real part of 'x' is retained (conversion of a complex to a real type discards the imaginary part).
+///
+static inline void numeric_from_dcomplex(const dcomplex x, const enum numeric_type dtype, void* alpha)
+{
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:
+		{
+			*((float*)alpha) = (float)x;
+			break;
+		}
+		case CT_DOUBLE_REAL:
+		{
+			*((double*)alpha) = (double)x;
+			break;
+		}
+		case CT_SINGLE_COMPLEX:
+		{
+			*((scomplex*)alpha) = (scomplex)x;
+			break;
+		}
+		case CT_DOUBLE_COMPLEX:
+		{
+			*((dcomplex*)alpha) = x;
+			break;
+		}
+		default:
+		{
+			// unknown data type
+			assert(false);
+		}
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
 /// \brief Test whether a numeric value is exactly zero.
 ///
 static inline bool numeric_is_zero(const enum numeric_type dtype, const void* alpha)
@@ -378,9 +416,21 @@ static inline bool numeric_is_zero(const enum numeric_type dtype, const void* al
 
 
 /// \brief Generic real numeric scalar type large enough to store any concrete real type,
-/// intended for scalar prefactors and coefficients
-typedef int8_t ct_realnum[sizeof(double)];
+/// intended for scalar prefactors and coefficients.
+typedef union
+{
+	float  s;
+	double d;
+}
+ct_realnum[1];
 
 /// \brief Generic numeric scalar type large enough to store any concrete type,
-/// intended for scalar prefactors and coefficients
-typedef int8_t ct_numeric[sizeof(dcomplex)];
+/// intended for scalar prefactors and coefficients.
+typedef union
+{
+	float    s;
+	double   d;
+	scomplex c;
+	dcomplex z;
+}
+ct_numeric[1];

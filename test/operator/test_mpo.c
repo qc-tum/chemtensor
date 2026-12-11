@@ -172,7 +172,7 @@ char* test_mpo_from_assembly()
 
 	// convert MPO graph to a (dense) matrix, as reference
 	struct dense_tensor mat_ref;
-	mpo_graph_to_matrix(&graph, opmap, coeffmap, CT_DOUBLE_COMPLEX, &mat_ref);
+	mpo_graph_to_matrix(&graph, opmap, num_local_ops, coeffmap, CT_DOUBLE_COMPLEX, &mat_ref);
 	// include dummy virtual bond dimensions
 	const ct_long dim_mat_graph[4] = { 1, mat_ref.dim[0], mat_ref.dim[1], 1};
 	reshape_dense_tensor(4, dim_mat_graph, &mat_ref);

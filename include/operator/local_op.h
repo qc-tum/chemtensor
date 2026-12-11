@@ -42,4 +42,24 @@ struct local_op_ref
 };
 
 
-void construct_local_operator(const struct local_op_ref* opics, const int nopics, const struct dense_tensor* opmap, const void* coeffmap, struct dense_tensor* op);
+//________________________________________________________________________________________________________________________
+///
+/// \brief Host memory view of the entries of a local operator map, for constructing many local operators on the host.
+///
+struct local_op_map_host
+{
+	const struct dense_tensor* opmap;  //!< local operator map (look-up table), referenced
+	const void** data;                 //!< pointers to the entries of each local operator in host memory
+	#ifdef CT_ENABLE_GPU
+	void* buffer;                      //!< contiguous host copy of all local operators
+	#endif
+	int num_local_ops;                 //!< number of local operators (length of 'opmap' and 'data' arrays)
+};
+
+void create_local_op_map_host(const struct dense_tensor* opmap, const int num_local_ops, struct local_op_map_host* map);
+
+void delete_local_op_map_host(struct local_op_map_host* map);
+
+ct_long construct_local_operator_host(const struct local_op_ref* opics, const int nopics, const struct local_op_map_host* opmap_host, const void* coeffmap, void* op_data);
+
+void construct_local_operator(const struct local_op_ref* opics, const int nopics, const struct local_op_map_host* opmap_host, const void* coeffmap, struct dense_tensor* op);

@@ -111,9 +111,9 @@ char* test_split_su2_matrix_svd()
 						allocate_su2_tensor(CT_GPU_CTX_ARG(ctx) CT_DOUBLE_COMPLEX, 2, 1, &tree, outer_irreps, dim_degen, &a);
 
 						// fill degeneracy tensors with random entries
-						dcomplex alpha;
-						numeric_from_double(0.1, a.dtype, &alpha);
-						su2_tensor_fill_random_normal(&alpha, numeric_zero(a.dtype), &rng_state, &a);
+						ct_numeric alpha;
+						numeric_from_double(0.1, a.dtype, alpha);
+						su2_tensor_fill_random_normal(alpha, numeric_zero(a.dtype), &rng_state, &a);
 
 						if (!su2_tensor_is_consistent(&a)) {
 							return "internal consistency check for SU(2) tensor failed";

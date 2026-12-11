@@ -213,9 +213,9 @@ char* test_su2_mps_split_tensor_svd()
 
 		assert(a_init[l].charge_sectors.nsec > 0);
 
-		dcomplex alpha;
-		numeric_from_double(0.1, a_init[l].dtype, &alpha);
-		su2_tensor_fill_random_normal(&alpha, numeric_zero(a_init[l].dtype), &rng_state, &a_init[l]);
+		ct_numeric alpha;
+		numeric_from_double(0.1, a_init[l].dtype, alpha);
+		su2_tensor_fill_random_normal(alpha, numeric_zero(a_init[l].dtype), &rng_state, &a_init[l]);
 	}
 
 	// merge MPS tensors

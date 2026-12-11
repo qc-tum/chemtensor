@@ -164,7 +164,7 @@ char* test_ttno_graph_from_opchains()
 
 	// convert TTNO graph to a (dense) matrix
 	struct dense_tensor mat;
-	ttno_graph_to_matrix(&graph, opmap, coeffmap, &mat);
+	ttno_graph_to_matrix(&graph, opmap, num_local_ops, coeffmap, &mat);
 
 	// sum matrix representations of individual operator chains, as reference
 	struct dense_tensor mat_ref;

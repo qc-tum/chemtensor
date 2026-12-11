@@ -46,6 +46,257 @@ static void multiply_matrix_vector_z(const ct_long n, const void* restrict data,
 }
 
 
+#ifdef CT_ENABLE_GPU
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Square matrix (row-major) in GPU memory, for the GPU matrix-vector multiplication callback.
+///
+struct gpu_matrix_data
+{
+	mojo_gpu_context* ctx;      //!< GPU context
+	enum numeric_type dtype;    //!< numeric data type
+	const mojo_gpu_tensor* a;   //!< square matrix (row-major) in GPU memory
+};
+
+
+static void multiply_matrix_vector_gpu(const ct_long n, const void* data, const mojo_gpu_tensor* v, mojo_gpu_tensor* ret)
+{
+	const struct gpu_matrix_data* mdata = data;
+	mojo_gpu_gemm(mdata->ctx, mdata->dtype, 0, 0, n, 1, n, numeric_one(mdata->dtype), mdata->a, v, numeric_zero(mdata->dtype), ret);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Convert real numbers stored in double precision to the real data type 'rdtype'.
+///
+static void store_real_numbers(const enum numeric_type rdtype, const ct_long n, const double* x, void* y)
+{
+	for (ct_long i = 0; i < n; i++) {
+		numeric_from_double(x[i], rdtype, (int8_t*)y + i * sizeof_numeric_type(rdtype));
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Negate the entries of the vector 'x' of length n and numeric data type 'dtype' (real and imaginary parts).
+///
+static void negate_vector(const enum numeric_type dtype, const ct_long n, void* x)
+{
+	// number of real components
+	const ct_long nr = n * (ct_long)(sizeof_numeric_type(dtype) / sizeof_numeric_type(numeric_real_type(dtype)));
+	if (numeric_real_type(dtype) == CT_SINGLE_REAL) {
+		for (ct_long k = 0; k < nr; k++) {
+			((float*)x)[k] = -((float*)x)[k];
+		}
+	}
+	else {
+		for (ct_long k = 0; k < nr; k++) {
+			((double*)x)[k] = -((double*)x)[k];
+		}
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Run the GPU Lanczos iteration on the matrix 'a' and starting vector 'vstart' (host memory), and compare with the reference data.
+///
+static char* check_lanczos_iteration_gpu(const enum numeric_type dtype, const ct_long n, const int maxiter, const void* a, const void* vstart,
+	const void* alpha_ref, const void* beta_ref, const void* v_ref, const double tol)
+{
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+
+	const enum numeric_type rdtype = numeric_real_type(dtype);
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+
+	mojo_gpu_tensor* a_gpu      = mojo_gpu_tensor_malloc(ctx, n*n * dtype_size);
+	mojo_gpu_tensor* vstart_gpu = mojo_gpu_tensor_malloc(ctx, n   * dtype_size);
+	mojo_gpu_tensor* v_gpu      = mojo_gpu_tensor_malloc(ctx, n*maxiter * dtype_size);
+	mojo_gpu_tensor_upload(ctx, a_gpu,      n*n * dtype_size, a);
+	mojo_gpu_tensor_upload(ctx, vstart_gpu, n   * dtype_size, vstart);
+
+	struct gpu_matrix_data mdata = { .ctx = ctx, .dtype = dtype, .a = a_gpu };
+
+	// alpha and beta are returned in double precision
+	double* alpha = ct_malloc(maxiter       * sizeof(double));
+	double* beta  = ct_malloc((maxiter - 1) * sizeof(double));
+	int numiter;
+	if (lanczos_iteration_gpu(ctx, dtype, n, multiply_matrix_vector_gpu, &mdata, vstart_gpu, maxiter, alpha, beta, v_gpu, &numiter) < 0) {
+		return "Lanczos iteration on GPU failed";
+	}
+	if (numiter != maxiter) {
+		return "number of reported iterations on GPU does not match expected number";
+	}
+
+	void* alpha_r = ct_malloc(maxiter       * sizeof(double));
+	void* beta_r  = ct_malloc((maxiter - 1) * sizeof(double));
+	store_real_numbers(rdtype, maxiter,     alpha, alpha_r);
+	store_real_numbers(rdtype, maxiter - 1, beta,  beta_r);
+	void* v = ct_malloc(n*maxiter * dtype_size);
+	mojo_gpu_tensor_download(ctx, v_gpu, n*maxiter * dtype_size, v);
+
+	// compare
+	if (uniform_distance(rdtype, maxiter, alpha_r, alpha_ref) > tol) {
+		return "'alpha' vector computed on GPU does not match reference";
+	}
+	if (uniform_distance(rdtype, maxiter - 1, beta_r, beta_ref) > tol) {
+		return "'beta' vector computed on GPU does not match reference";
+	}
+	if (uniform_distance(dtype, maxiter*n, v, v_ref) > tol) {
+		return "'v' matrix computed on GPU does not match reference";
+	}
+
+	// clean up
+	ct_free(v);
+	ct_free(beta_r);
+	ct_free(alpha_r);
+	ct_free(beta);
+	ct_free(alpha);
+	mojo_gpu_tensor_free(ctx, v_gpu,      n*maxiter * dtype_size);
+	mojo_gpu_tensor_free(ctx, vstart_gpu, n   * dtype_size);
+	mojo_gpu_tensor_free(ctx, a_gpu,      n*n * dtype_size);
+	mojo_gpu_destroy_context(ctx);
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Run the GPU Krylov eigensolver on the matrix 'a' and starting vector 'vstart' (host memory), and compare with the
+/// reference eigenvalues and eigenvectors ('numeig' columns of 'u_ritz_ref'), also testing the special case of a single eigenvector.
+///
+static char* check_eigensystem_krylov_symmetric_gpu(const enum numeric_type dtype, const ct_long n, const int maxiter, const int numeig,
+	const void* a, const void* vstart, const void* lambda_ref, const void* u_ritz_ref, const double tol_lambda, const double tol_u)
+{
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+
+	const enum numeric_type rdtype = numeric_real_type(dtype);
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+
+	mojo_gpu_tensor* a_gpu      = mojo_gpu_tensor_malloc(ctx, n*n * dtype_size);
+	mojo_gpu_tensor* vstart_gpu = mojo_gpu_tensor_malloc(ctx, n   * dtype_size);
+	mojo_gpu_tensor_upload(ctx, a_gpu,      n*n * dtype_size, a);
+	mojo_gpu_tensor_upload(ctx, vstart_gpu, n   * dtype_size, vstart);
+
+	struct gpu_matrix_data mdata = { .ctx = ctx, .dtype = dtype, .a = a_gpu };
+
+	// full number of eigenvalues, and the special case of a single eigenvector
+	const int numeig_list[2] = { numeig, 1 };
+	for (int r = 0; r < 2; r++)
+	{
+		const int ne = numeig_list[r];
+
+		mojo_gpu_tensor* u_ritz_gpu = mojo_gpu_tensor_malloc(ctx, n*ne * dtype_size);
+		double* lambda = ct_malloc(ne * sizeof(double));
+		if (eigensystem_krylov_symmetric_gpu(ctx, dtype, n, multiply_matrix_vector_gpu, &mdata, vstart_gpu, maxiter, ne, lambda, u_ritz_gpu) < 0) {
+			return "'eigensystem_krylov_symmetric_gpu' failed internally";
+		}
+		void* lambda_r = ct_malloc(ne * sizeof(double));
+		store_real_numbers(rdtype, ne, lambda, lambda_r);
+		void* u_ritz = ct_malloc(n*ne * dtype_size);
+		mojo_gpu_tensor_download(ctx, u_ritz_gpu, n*ne * dtype_size, u_ritz);
+
+		// compare
+		if (uniform_distance(rdtype, ne, lambda_r, lambda_ref) > tol_lambda) {
+			return "Ritz eigenvalues computed on GPU do not match reference";
+		}
+		// Ritz eigenvectors can differ by sign factors
+		void* x = ct_malloc(n * dtype_size);
+		void* y = ct_malloc(n * dtype_size);
+		double d = 0;
+		for (int i = 0; i < ne; i++)
+		{
+			// extract i-th Ritz eigenvector and reference vector (columns of the n x ne and n x numeig matrices)
+			for (ct_long j = 0; j < n; j++)
+			{
+				// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+				memcpy((int8_t*)x + j * dtype_size, (const int8_t*)u_ritz     + (j*ne     + i) * dtype_size, dtype_size);
+				memcpy((int8_t*)y + j * dtype_size, (const int8_t*)u_ritz_ref + (j*numeig + i) * dtype_size, dtype_size);
+			}
+			const double dv0 = uniform_distance(dtype, n, x, y);
+			// include (-1) factor
+			negate_vector(dtype, n, x);
+			const double dv1 = uniform_distance(dtype, n, x, y);
+			d = fmax(d, fmin(dv0, dv1));
+		}
+		ct_free(y);
+		ct_free(x);
+		if (d > tol_u) {
+			return "Ritz eigenvectors computed on GPU do not match reference";
+		}
+
+		ct_free(u_ritz);
+		ct_free(lambda_r);
+		ct_free(lambda);
+		mojo_gpu_tensor_free(ctx, u_ritz_gpu, n*ne * dtype_size);
+	}
+
+	// clean up
+	mojo_gpu_tensor_free(ctx, vstart_gpu, n   * dtype_size);
+	mojo_gpu_tensor_free(ctx, a_gpu,      n*n * dtype_size);
+	mojo_gpu_destroy_context(ctx);
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Run the GPU Krylov matrix exponential on the matrix 'a', vector 'v' and time step 'dt' (scalar of type 'dtype'),
+/// all in host memory, and compare with the reference vector.
+///
+static char* check_expm_krylov_symmetric_gpu(const enum numeric_type dtype, const ct_long n, const int maxiter, const void* a, const void* v,
+	const void* dt, const void* vt_ref, const double tol)
+{
+	mojo_gpu_context* ctx = mojo_gpu_create_context();
+	if (ctx == NULL) {
+		return "creating GPU context failed";
+	}
+
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+
+	mojo_gpu_tensor* a_gpu  = mojo_gpu_tensor_malloc(ctx, n*n * dtype_size);
+	mojo_gpu_tensor* v_gpu  = mojo_gpu_tensor_malloc(ctx, n   * dtype_size);
+	mojo_gpu_tensor* vt_gpu = mojo_gpu_tensor_malloc(ctx, n   * dtype_size);
+	mojo_gpu_tensor_upload(ctx, a_gpu, n*n * dtype_size, a);
+	mojo_gpu_tensor_upload(ctx, v_gpu, n   * dtype_size, v);
+
+	struct gpu_matrix_data mdata = { .ctx = ctx, .dtype = dtype, .a = a_gpu };
+
+	if (expm_krylov_symmetric_gpu(ctx, dtype, n, multiply_matrix_vector_gpu, &mdata, v_gpu, dt, maxiter, vt_gpu) < 0) {
+		return "'expm_krylov_symmetric_gpu' failed internally";
+	}
+	void* vt = ct_malloc(n * dtype_size);
+	mojo_gpu_tensor_download(ctx, vt_gpu, n * dtype_size, vt);
+
+	// compare
+	if (uniform_distance(dtype, n, vt, vt_ref) > tol) {
+		return "Krylov subspace approximation of matrix exponential applied to vector computed on GPU does not match reference";
+	}
+
+	// clean up
+	ct_free(vt);
+	mojo_gpu_tensor_free(ctx, vt_gpu, n   * dtype_size);
+	mojo_gpu_tensor_free(ctx, v_gpu,  n   * dtype_size);
+	mojo_gpu_tensor_free(ctx, a_gpu,  n*n * dtype_size);
+	mojo_gpu_destroy_context(ctx);
+
+	return 0;
+}
+
+#endif
+
+
 char* test_lanczos_iteration_s()
 {
 	hid_t file = H5Fopen("../test/util/data/test_lanczos_iteration_s.hdf5", H5F_ACC_RDONLY, H5P_DEFAULT);
@@ -107,6 +358,14 @@ char* test_lanczos_iteration_s()
 	if (uniform_distance(CT_SINGLE_REAL, maxiter*n, v, v_ref) > 1e-5) {
 		return "'v' matrix does not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_lanczos_iteration_gpu(CT_SINGLE_REAL, n, maxiter, a, vstart, alpha_ref, beta_ref, v_ref, 1e-5);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	// clean up
 	ct_free(v_ref);
@@ -185,6 +444,14 @@ char* test_lanczos_iteration_d()
 	if (uniform_distance(CT_DOUBLE_REAL, maxiter*n, v, v_ref) > 1e-13) {
 		return "'v' matrix does not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_lanczos_iteration_gpu(CT_DOUBLE_REAL, n, maxiter, a, vstart, alpha_ref, beta_ref, v_ref, 1e-13);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	// clean up
 	ct_free(v_ref);
@@ -266,6 +533,14 @@ char* test_lanczos_iteration_c()
 		return "'v' matrix does not match reference";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_lanczos_iteration_gpu(CT_SINGLE_COMPLEX, n, maxiter, a, vstart, alpha_ref, beta_ref, v_ref, 1e-5);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
+
 	// clean up
 	ct_free(v_ref);
 	ct_free(beta_ref);
@@ -346,6 +621,14 @@ char* test_lanczos_iteration_z()
 	if (uniform_distance(CT_DOUBLE_COMPLEX, maxiter*n, v, v_ref) > 1e-13) {
 		return "'v' matrix does not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_lanczos_iteration_gpu(CT_DOUBLE_COMPLEX, n, maxiter, a, vstart, alpha_ref, beta_ref, v_ref, 1e-13);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	// clean up
 	ct_free(v_ref);
@@ -434,6 +717,14 @@ char* test_eigensystem_krylov_symmetric_s()
 		return "Ritz eigenvectors do not match reference";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_eigensystem_krylov_symmetric_gpu(CT_SINGLE_REAL, n, maxiter, numeig, a, vstart, lambda_ref, u_ritz_ref, 1e-5, 1e-5);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
+
 	ct_free(u_ritz_ref);
 	ct_free(lambda_ref);
 	ct_free(u_ritz);
@@ -516,6 +807,14 @@ char* test_eigensystem_krylov_symmetric_d()
 	if (d > 1e-12) {
 		return "Ritz eigenvectors do not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_eigensystem_krylov_symmetric_gpu(CT_DOUBLE_REAL, n, maxiter, numeig, a, vstart, lambda_ref, u_ritz_ref, 1e-13, 1e-12);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	ct_free(u_ritz_ref);
 	ct_free(lambda_ref);
@@ -601,6 +900,14 @@ char* test_eigensystem_krylov_symmetric_c()
 	if (d > 1e-5) {
 		return "Ritz eigenvectors do not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_eigensystem_krylov_symmetric_gpu(CT_SINGLE_COMPLEX, n, maxiter, numeig, a, vstart, lambda_ref, u_ritz_ref, 1e-5, 1e-5);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	ct_free(u_ritz_ref);
 	ct_free(lambda_ref);
@@ -688,6 +995,14 @@ char* test_eigensystem_krylov_symmetric_z()
 		return "Ritz eigenvectors do not match reference";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_eigensystem_krylov_symmetric_gpu(CT_DOUBLE_COMPLEX, n, maxiter, numeig, a, vstart, lambda_ref, u_ritz_ref, 1e-13, 1e-12);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
+
 	ct_free(u_ritz_ref);
 	ct_free(lambda_ref);
 	ct_free(u_ritz);
@@ -749,6 +1064,14 @@ char* test_expm_krylov_symmetric_s()
 		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_expm_krylov_symmetric_gpu(CT_SINGLE_REAL, n, maxiter, a, v, &dt, vt_ref, 1e-5);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
+
 	ct_free(vt_ref);
 	ct_free(vt);
 	ct_free(v);
@@ -806,6 +1129,14 @@ char* test_expm_krylov_symmetric_d()
 	if (uniform_distance(CT_DOUBLE_REAL, n, vt, vt_ref) > 1e-12) {
 		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_expm_krylov_symmetric_gpu(CT_DOUBLE_REAL, n, maxiter, a, v, &dt, vt_ref, 1e-12);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	ct_free(vt_ref);
 	ct_free(vt);
@@ -867,6 +1198,14 @@ char* test_expm_krylov_symmetric_c()
 		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
 	}
 
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_expm_krylov_symmetric_gpu(CT_SINGLE_COMPLEX, n, maxiter, a, v, &dt, vt_ref, 1e-5);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
+
 	ct_free(vt_ref);
 	ct_free(vt);
 	ct_free(v);
@@ -927,6 +1266,14 @@ char* test_expm_krylov_symmetric_z()
 	if (uniform_distance(CT_DOUBLE_COMPLEX, n, vt, vt_ref) > 1e-12) {
 		return "Krylov subspace approximation of matrix exponential applied to vector does not match reference";
 	}
+
+	#ifdef CT_ENABLE_GPU
+	// GPU version on the same data
+	char* msg = check_expm_krylov_symmetric_gpu(CT_DOUBLE_COMPLEX, n, maxiter, a, v, &dt, vt_ref, 1e-12);
+	if (msg != NULL) {
+		return msg;
+	}
+	#endif
 
 	ct_free(vt_ref);
 	ct_free(vt);

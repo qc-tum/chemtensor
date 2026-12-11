@@ -96,7 +96,7 @@ char* test_mpo_graph_from_opchains_basic()
 
 	// convert to a dense (full) tensor
 	struct dense_tensor a;
-	mpo_graph_to_matrix(&mpo_graph, opmap, coeffmap, CT_DOUBLE_COMPLEX, &a);
+	mpo_graph_to_matrix(&mpo_graph, opmap, num_local_ops, coeffmap, CT_DOUBLE_COMPLEX, &a);
 
 	// reference matrix representation
 	struct dense_tensor a_ref;
@@ -248,7 +248,7 @@ char* test_mpo_graph_from_opchains_advanced()
 
 	// convert to a dense (full) tensor
 	struct dense_tensor a;
-	mpo_graph_to_matrix(&mpo_graph, opmap, coeffmap, CT_SINGLE_COMPLEX, &a);
+	mpo_graph_to_matrix(&mpo_graph, opmap, num_local_ops, coeffmap, CT_SINGLE_COMPLEX, &a);
 
 	// sum matrix representations of individual operator chains, as reference
 	struct dense_tensor a_chains;

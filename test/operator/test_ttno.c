@@ -280,7 +280,7 @@ char* test_ttno_from_assembly()
 
 	// convert TTNO graph to a (dense) matrix, as reference
 	struct dense_tensor mat_ref;
-	ttno_graph_to_matrix(&graph, opmap, coeffmap, &mat_ref);
+	ttno_graph_to_matrix(&graph, opmap, num_local_ops, coeffmap, &mat_ref);
 
 	// compare
 	if (!dense_block_sparse_tensor_allclose(&mat_ref, &mat, 1e-13)) {

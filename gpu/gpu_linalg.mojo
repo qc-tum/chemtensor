@@ -1,7 +1,7 @@
 # Shared library written in Mojo and callable from C (see gpu_linalg.h): manages tensors in GPU memory and performs
 # dense linear algebra and tensor operations on them, namely
 #   - vector operations (BLAS-like ?axpy and ?scal, complex conjugation, activation functions) and elementwise type casting,
-#   - reductions (Euclidean norm, counting of non-zero entries or of entries deviating by more than a tolerance, trace),
+#   - reductions (Euclidean norm, inner product, counting of non-zero entries or of entries deviating by more than a tolerance, trace),
 #   - index manipulations of tensors (generalized transposition, slicing, extraction and insertion of sub-blocks,
 #     zero padding, broadcasting, pointwise multiplication, Kronecker product, cyclic partial trace),
 #   - neighbor summation over the edges of a graph, with channels and angular (spherical harmonics) indices,
@@ -959,6 +959,18 @@ def _nrm2_combine[dtype: DType](abig_in: Float64, amed_in: Float64, asml_in: Flo
 comptime _nrm2_max_blocks = 1024
 
 
+def _download_partials[dtype: DType](context: DeviceContext, buf: DeviceBuffer[dtype], count: Int) raises -> List[Scalar[dtype]]:
+    """
+    Copy the 'count' partial results of a reduction from the device buffer 'buf' to a host array, waiting for completion.
+    A plain copy into pageable host memory is used instead of mapping the buffer to the host, since the latter allocates
+    page-locked host memory, which can be very costly (a one-time cost of almost one second has been observed).
+    """
+    var h = List[Scalar[dtype]](length=count, fill=0)
+    context.enqueue_copy(h.unsafe_ptr(), buf)
+    context.synchronize()
+    return h^
+
+
 def _nrm2_impl[dtype: DType](ctx: Handle, size: Int, x_vec: Handle, result: Handle) raises -> c_int:
     """
     Euclidean norm of the real vector of length 'size' referenced by 'x_vec', stored as double in host memory 'result'.
@@ -977,15 +989,15 @@ def _nrm2_impl[dtype: DType](ctx: Handle, size: Int, x_vec: Handle, result: Hand
     context.enqueue_function[_nrm2_partial_kernel[dtype]](
         partial_buf, x_buf, Int64(size), Int64(num_blocks * _block_dim), grid_dim=num_blocks, block_dim=_block_dim,
     )
-    # sum the per-block partial sums on the host (in double precision); mapping waits for completion
+    # sum the per-block partial sums on the host (in double precision); downloading waits for completion
     var abig: Float64 = 0
     var amed: Float64 = 0
     var asml: Float64 = 0
-    with partial_buf.map_to_host() as h:
-        for b in range(num_blocks):
-            abig += Float64(h[4 * b])
-            amed += Float64(h[4 * b + 1])
-            asml += Float64(h[4 * b + 2])
+    var h = _download_partials(context, partial_buf, 4 * num_blocks)
+    for b in range(num_blocks):
+        abig += Float64(h[4 * b])
+        amed += Float64(h[4 * b + 1])
+        asml += Float64(h[4 * b + 2])
     res[unsafe_offset=0] = _nrm2_combine[dtype](abig, amed, asml)
     return 0
 
@@ -1009,6 +1021,104 @@ def nrm2(ctx: Handle, dtype: c_int, n: Int64, x: Handle, result: Handle) abi("C"
         raise Error("unsupported numeric data type ", dtype)
     except e:
         print("GPU nrm2 failed:", e)
+        return -1
+
+
+# ________________________________________________________________________________________________________________________
+#
+# inner product
+#
+# Inner product <x, y> = sum_i conj(x_i) y_i of two vectors (as BLAS ?dot for real and ?dotc for complex vectors).
+# Same reduction scheme as for the Euclidean norm: each thread sums a strided subset of the products,
+# the threads of a block are combined by a block reduction, and the per-block partial sums are added on the host
+# (in double precision).
+#
+
+def _dot_partial_kernel[dtype: DType, cplx: Bool](
+    partial: MutPointer[Scalar[dtype], MutAnyOrigin],
+    x: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    y: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    n: Int64,
+    stride: Int64,
+):
+    """
+    Partial sums of conj(x_i) y_i per thread block, stored as partial[2*b] (real part) and partial[2*b + 1] (imaginary part) for block b.
+    """
+    var acc_re = Scalar[dtype](0)
+    var acc_im = Scalar[dtype](0)
+    # grid-stride loop
+    var i = global_idx.x
+    while i < Int(n):
+        comptime if cplx:
+            var x_re = x[unsafe_offset=2 * i]
+            var x_im = x[unsafe_offset=2 * i + 1]
+            var y_re = y[unsafe_offset=2 * i]
+            var y_im = y[unsafe_offset=2 * i + 1]
+            acc_re += x_re * y_re + x_im * y_im
+            acc_im += x_re * y_im - x_im * y_re
+        else:
+            acc_re += x[unsafe_offset=i] * y[unsafe_offset=i]
+        i += Int(stride)
+    var re_block = block.sum[block_size=_block_dim, broadcast=False](acc_re)
+    var im_block = block.sum[block_size=_block_dim, broadcast=False](acc_im)
+    if thread_idx.x == 0:
+        partial[unsafe_offset=2 * block_idx.x]     = re_block
+        partial[unsafe_offset=2 * block_idx.x + 1] = im_block
+
+
+def _dot_impl[dtype: DType, cplx: Bool](ctx: Handle, n: Int, x_vec: Handle, y_vec: Handle, result: Handle) raises -> c_int:
+    """
+    Inner product of the vectors of length n referenced by 'x_vec' and 'y_vec', stored in host memory 'result'
+    (as real scalar of type 'dtype', or as complex scalar with real and imaginary parts of type 'dtype' if 'cplx' is True).
+    """
+    comptime words = 2 if cplx else 1
+    ref context = _context(ctx)
+    if not result:
+        raise Error("invalid 'result' (NULL pointer)")
+    var res = result.value().unsafe_bitcast[Scalar[dtype]]()
+    # quick return (as in BLAS)
+    if n <= 0:
+        comptime for c in range(words):
+            res[unsafe_offset=c] = 0
+        return 0
+    var x_buf = _borrow_buffer[dtype](context, x_vec, words * n)
+    var y_buf = _borrow_buffer[dtype](context, y_vec, words * n)
+    var num_blocks = min(_num_blocks(n), _nrm2_max_blocks)
+    var partial_buf = context.enqueue_create_buffer[dtype](2 * num_blocks)
+    context.enqueue_function[_dot_partial_kernel[dtype, cplx]](
+        partial_buf, x_buf, y_buf, Int64(n), Int64(num_blocks * _block_dim), grid_dim=num_blocks, block_dim=_block_dim,
+    )
+    # sum the per-block partial sums on the host (in double precision); downloading waits for completion
+    var sum_re: Float64 = 0
+    var sum_im: Float64 = 0
+    var h = _download_partials(context, partial_buf, 2 * num_blocks)
+    for b in range(num_blocks):
+        sum_re += Float64(h[2 * b])
+        sum_im += Float64(h[2 * b + 1])
+    res[unsafe_offset=0] = Scalar[dtype](sum_re)
+    comptime if cplx:
+        res[unsafe_offset=1] = Scalar[dtype](sum_im)
+    return 0
+
+
+@export("mojo_gpu_dot")
+def dot(ctx: Handle, dtype: c_int, n: Int64, x: Handle, y: Handle, result: Handle) abi("C") -> c_int:
+    """
+    Compute the inner product <x, y> = sum_i conj(x_i) y_i of the vectors 'x' and 'y' of length n, dispatched according to
+    the numeric data type 'dtype'. The result is stored as scalar of type 'dtype' in host memory 'result'.
+    """
+    try:
+        if dtype == CT_SINGLE_REAL:
+            return _dot_impl[DType.float32, False](ctx, Int(n), x, y, result)
+        if dtype == CT_DOUBLE_REAL:
+            return _dot_impl[DType.float64, False](ctx, Int(n), x, y, result)
+        if dtype == CT_SINGLE_COMPLEX:
+            return _dot_impl[DType.float32, True](ctx, Int(n), x, y, result)
+        if dtype == CT_DOUBLE_COMPLEX:
+            return _dot_impl[DType.float64, True](ctx, Int(n), x, y, result)
+        raise Error("unsupported numeric data type ", dtype)
+    except e:
+        print("GPU dot failed:", e)
         return -1
 
 
@@ -1073,11 +1183,11 @@ def _count_nonzero_impl[dtype: DType, is_complex: Bool](ctx: Handle, n: Int64, x
     context.enqueue_function[_count_nonzero_kernel[dtype, is_complex]](
         partial_buf, x_buf, n, Int64(num_blocks * _block_dim), grid_dim=num_blocks, block_dim=_block_dim,
     )
-    # sum the per-block counts on the host; mapping waits for completion
+    # sum the per-block counts on the host; downloading waits for completion
     var total = Int64(0)
-    with partial_buf.map_to_host() as h:
-        for b in range(num_blocks):
-            total += h[b]
+    var h = _download_partials(context, partial_buf, num_blocks)
+    for b in range(num_blocks):
+        total += h[b]
     res[unsafe_offset=0] = total
     return 0
 
@@ -1149,11 +1259,11 @@ def _count_abs_greater_impl[dtype: DType, is_complex: Bool, has_y: Bool](ctx: Ha
     context.enqueue_function[_count_abs_greater_kernel[dtype, is_complex, has_y]](
         partial_buf, x_buf, y_buf, tol, diag_stride, n, Int64(num_blocks * _block_dim), grid_dim=num_blocks, block_dim=_block_dim,
     )
-    # sum the per-block counts on the host; mapping waits for completion
+    # sum the per-block counts on the host; downloading waits for completion
     var total = Int64(0)
-    with partial_buf.map_to_host() as h:
-        for b in range(num_blocks):
-            total += h[b]
+    var h = _download_partials(context, partial_buf, num_blocks)
+    for b in range(num_blocks):
+        total += h[b]
     res[unsafe_offset=0] = total
     return 0
 
@@ -1218,11 +1328,11 @@ def _count_adjoint_deviation_impl[dtype: DType, is_complex: Bool](ctx: Handle, n
     context.enqueue_function[_count_adjoint_deviation_kernel[dtype, is_complex]](
         partial_buf, x_buf, tol, n, Int64(num_blocks * _block_dim), grid_dim=num_blocks, block_dim=_block_dim,
     )
-    # sum the per-block counts on the host; mapping waits for completion
+    # sum the per-block counts on the host; downloading waits for completion
     var total = Int64(0)
-    with partial_buf.map_to_host() as h:
-        for b in range(num_blocks):
-            total += h[b]
+    var h = _download_partials(context, partial_buf, num_blocks)
+    for b in range(num_blocks):
+        total += h[b]
     res[unsafe_offset=0] = total
     return 0
 
@@ -1409,16 +1519,16 @@ def _tensor_trace_impl[dtype: DType, is_complex: Bool](ctx: Handle, ndim: c_int,
     context.enqueue_function[_tensor_trace_kernel[dtype, is_complex]](
         partial_buf, t_buf, Int64(n), Int64(entry_stride), Int64(num_blocks * _block_dim), grid_dim=num_blocks, block_dim=_block_dim,
     )
-    # sum the per-block values on the host; mapping waits for completion
+    # sum the per-block values on the host; downloading waits for completion
     var tr_re = Scalar[dtype](0)
     var tr_im = Scalar[dtype](0)
-    with partial_buf.map_to_host() as h:
-        for b in range(num_blocks):
-            comptime if is_complex:
-                tr_re += h[2 * b]
-                tr_im += h[2 * b + 1]
-            else:
-                tr_re += h[b]
+    var h = _download_partials(context, partial_buf, factor * num_blocks)
+    for b in range(num_blocks):
+        comptime if is_complex:
+            tr_re += h[2 * b]
+            tr_im += h[2 * b + 1]
+        else:
+            tr_re += h[b]
     var res = result.value().unsafe_bitcast[Scalar[dtype]]()
     res[unsafe_offset=0] = tr_re
     comptime if is_complex:

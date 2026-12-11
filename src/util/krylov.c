@@ -973,3 +973,366 @@ int expm_krylov_symmetric_z(const ct_long n, lanczos_linear_func_z afunc, const 
 
 	return 0;
 }
+
+
+#ifdef CT_ENABLE_GPU
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Pointer to the j-th vector of length n (of numeric data type 'dtype') within a contiguous array of vectors in GPU memory.
+///
+static inline mojo_gpu_tensor* krylov_gpu_vector(const enum numeric_type dtype, const ct_long n, const mojo_gpu_tensor* v, const int j)
+{
+	// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+	return (mojo_gpu_tensor*)((const int8_t*)v + (size_t)j * n * sizeof_numeric_type(dtype));
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Enqueue x <- alpha x for a real factor 'alpha' and a vector 'x' of length n in GPU memory.
+///
+static inline int krylov_gpu_rscal(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, const double alpha, mojo_gpu_tensor* x)
+{
+	if (numeric_real_type(dtype) == CT_SINGLE_REAL) {
+		const float alpha_f = (float)alpha;
+		return mojo_gpu_rscal(ctx, dtype, n, &alpha_f, x);
+	}
+	else {
+		return mojo_gpu_rscal(ctx, dtype, n, &alpha, x);
+	}
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Enqueue y <- y - alpha x for a real factor 'alpha' and vectors 'x' and 'y' of length n in GPU memory.
+///
+static int krylov_gpu_sub_scaled(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, const double alpha, const mojo_gpu_tensor* x, mojo_gpu_tensor* y)
+{
+	ct_numeric neg_alpha;
+	numeric_from_double(-alpha, dtype, neg_alpha);
+	return mojo_gpu_axpy(ctx, dtype, n, neg_alpha, x, y);
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Real part of the inner product of the vectors 'x' and 'y' of length n in GPU memory.
+///
+static int krylov_gpu_dot_real(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, const mojo_gpu_tensor* x, const mojo_gpu_tensor* y, double* result)
+{
+	ct_numeric t;
+	const int ret = mojo_gpu_dot(ctx, dtype, n, x, y, t);
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:    (*result) = *((float*)t);            break;
+		case CT_DOUBLE_REAL:    (*result) = *((double*)t);           break;
+		case CT_SINGLE_COMPLEX: (*result) = crealf(*((scomplex*)t)); break;
+		case CT_DOUBLE_COMPLEX: (*result) = creal(*((dcomplex*)t));  break;
+		default: assert(false); return -1;
+	}
+	return ret;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Perform a "matrix free" Lanczos iteration for vectors of numeric data type 'dtype' in GPU memory.
+///
+/// The Lanczos vectors are stored contiguously in 'v' (array of 'maxiter' vectors of length n in GPU memory), and the entries
+/// of the tridiagonal matrix in 'alpha' (length 'maxiter') and 'beta' (length 'maxiter - 1') in host memory, in double precision
+/// for all data types. The linear operator 'afunc' must be self-adjoint, and map a vector in GPU memory to a vector in GPU memory.
+/// Only the scalar results of inner products and norms are transferred to the host.
+///
+int lanczos_iteration_gpu(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, lanczos_linear_func_gpu afunc, const void* restrict adata,
+	const mojo_gpu_tensor* vstart, const int maxiter, double* restrict alpha, double* restrict beta, mojo_gpu_tensor* v, int* restrict numiter)
+{
+	assert(maxiter >= 1);
+
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+	const double eps = (numeric_real_type(dtype) == CT_SINGLE_REAL ? (double)FLT_EPSILON : DBL_EPSILON);
+
+	// set first "v" vector to normalized starting vector
+	if (mojo_gpu_tensor_memcpy(ctx, v, vstart, n * dtype_size) < 0) {
+		return -1;
+	}
+	double nrm;
+	if (mojo_gpu_nrm2(ctx, dtype, n, v, &nrm) < 0) {
+		return -1;
+	}
+	assert(nrm > 0);
+	krylov_gpu_rscal(ctx, dtype, n, 1 / nrm, v);
+
+	for (int j = 0; j < maxiter - 1; j++)
+	{
+		const mojo_gpu_tensor* vj = krylov_gpu_vector(dtype, n, v, j);
+		// the next Lanczos vector is computed in place
+		mojo_gpu_tensor* w = krylov_gpu_vector(dtype, n, v, j + 1);
+
+		// w' = A v_j
+		afunc(n, adata, vj, w);
+
+		// alpha_j = <w', v_j>
+		if (krylov_gpu_dot_real(ctx, dtype, n, w, vj, &alpha[j]) < 0) {
+			return -1;
+		}
+
+		// w = w' - alpha_j v_j - beta_j v_{j-1}
+		krylov_gpu_sub_scaled(ctx, dtype, n, alpha[j], vj, w);
+		if (j > 0) {
+			krylov_gpu_sub_scaled(ctx, dtype, n, beta[j - 1], krylov_gpu_vector(dtype, n, v, j - 1), w);
+		}
+
+		// beta_{j+1} = ||w||
+		if (mojo_gpu_nrm2(ctx, dtype, n, w, &beta[j]) < 0) {
+			return -1;
+		}
+
+		if (beta[j] < 100 * n * eps)
+		{
+			// premature end of iterations
+			(*numiter) = j + 1;
+			return 0;
+		}
+
+		// v_{j+1} = w / beta[j+1]
+		assert(beta[j] > 0);
+		krylov_gpu_rscal(ctx, dtype, n, 1 / beta[j], w);
+	}
+
+	// complete final iteration
+	{
+		const int j = maxiter - 1;
+		const mojo_gpu_tensor* vj = krylov_gpu_vector(dtype, n, v, j);
+
+		mojo_gpu_tensor* w = mojo_gpu_tensor_malloc(ctx, n * dtype_size);
+
+		// w' = A v_j
+		afunc(n, adata, vj, w);
+
+		// alpha_j = <w', v_j>
+		const int ret = krylov_gpu_dot_real(ctx, dtype, n, w, vj, &alpha[j]);
+
+		mojo_gpu_tensor_free(ctx, w, n * dtype_size);
+
+		if (ret < 0) {
+			return -1;
+		}
+	}
+
+	(*numiter) = maxiter;
+
+	return 0;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Upload the real matrix 'u_host' (m x n, row-major, double precision) as matrix of numeric data type 'dtype' to GPU memory.
+///
+static mojo_gpu_tensor* krylov_gpu_upload_real_matrix(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long m, const ct_long n, const double* u_host)
+{
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+	void* u_conv = ct_malloc(m * n * dtype_size);
+	for (ct_long i = 0; i < m * n; i++) {
+		numeric_from_double(u_host[i], dtype, (int8_t*)u_conv + i * dtype_size);
+	}
+	mojo_gpu_tensor* u_gpu = mojo_gpu_tensor_malloc(ctx, m * n * dtype_size);
+	mojo_gpu_tensor_upload(ctx, u_gpu, m * n * dtype_size, u_conv);
+	ct_free(u_conv);
+	return u_gpu;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the lowest few eigenvalues and corresponding eigenvectors of a symmetric (real) or Hermitian (complex)
+/// linear operator 'A' (provided as "matrix free" function 'afunc' operating on vectors in GPU memory) using the Lanczos algorithm.
+///
+/// The starting vector 'vstart' and the Ritz eigenvectors 'u_ritz' (n x numeig matrix, row-major, as for the host versions)
+/// reside in GPU memory, and the eigenvalues 'lambda' (length 'numeig') in host memory, in double precision for all data types.
+///
+/// In contrast to the host versions, a single implementation serves all numeric data types: the operations on vectors of length n
+/// are performed on the GPU in the numeric data type 'dtype', whereas the small tridiagonal eigenvalue problem (of size at most
+/// 'maxiter') is solved on the host in double precision for all data types (at negligible cost and without loss of accuracy).
+///
+int eigensystem_krylov_symmetric_gpu(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, lanczos_linear_func_gpu afunc, const void* restrict adata,
+	const mojo_gpu_tensor* vstart, const int maxiter, const int numeig,
+	double* restrict lambda, mojo_gpu_tensor* u_ritz)
+{
+	assert(numeig <= maxiter);
+
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+
+	double* alpha = ct_malloc(maxiter                 * sizeof(double));
+	double* beta  = ct_malloc(imax(1, maxiter - 1)    * sizeof(double));
+	mojo_gpu_tensor* v = mojo_gpu_tensor_malloc(ctx, maxiter * n * dtype_size);
+	int numiter;
+	if (lanczos_iteration_gpu(ctx, dtype, n, afunc, adata, vstart, maxiter, alpha, beta, v, &numiter) < 0) {
+		logerror("Lanczos iteration on GPU failed\n");
+		mojo_gpu_tensor_free(ctx, v, maxiter * n * dtype_size);
+		ct_free(beta);
+		ct_free(alpha);
+		return -3;
+	}
+
+	if (numiter < numeig) {
+		logerror("Lanczos iteration stopped after %i iterations, cannot compute %i eigenvalues\n", numiter, numeig);
+		mojo_gpu_tensor_free(ctx, v, maxiter * n * dtype_size);
+		ct_free(beta);
+		ct_free(alpha);
+		return -1;
+	}
+
+	// diagonalize Hessenberg matrix
+	double* u = ct_malloc(numiter*numiter * sizeof(double));
+	double* work = ct_malloc(imax(1, 2*numiter - 2) * sizeof(double));
+	lapack_int numiterlp = numiter;
+	lapack_int info;
+	LAPACK_dsteqr("I", &numiterlp, alpha, beta, u, &numiterlp, work, &info);
+	ct_free(work);
+	if (info != 0) {
+		logerror("LAPACK function 'dsteqr' failed, return value: %i\n", info);
+		ct_free(u);
+		mojo_gpu_tensor_free(ctx, v, maxiter * n * dtype_size);
+		ct_free(beta);
+		ct_free(alpha);
+		return -2;
+	}
+
+	// 'alpha' now contains the eigenvalues
+	memcpy(lambda, alpha, numeig * sizeof(double));
+
+	// compute Ritz eigenvectors: the first 'numeig' columns of 'u' (column-major) are the first 'numeig' rows of 'u' in row-major order
+	mojo_gpu_tensor* u_gpu = krylov_gpu_upload_real_matrix(ctx, dtype, numeig, numiter, u);
+	int ret = 0;
+	if (numeig == 1)
+	{
+		// u_ritz = u[0, :] v (1 x n)
+		if (mojo_gpu_gemm(ctx, dtype, 0, 0, 1, n, numiter, numeric_one(dtype), u_gpu, v, numeric_zero(dtype), u_ritz) < 0) {
+			ret = -3;
+		}
+	}
+	else
+	{
+		// u_ritz = v^T u[0:numeig, :]^T (n x numeig, row-major)
+		if (mojo_gpu_gemm(ctx, dtype, 1, 1, n, numeig, numiter, numeric_one(dtype), v, u_gpu, numeric_zero(dtype), u_ritz) < 0) {
+			ret = -3;
+		}
+	}
+
+	// clean up
+	mojo_gpu_tensor_free(ctx, u_gpu, numeig * numiter * dtype_size);
+	ct_free(u);
+	mojo_gpu_tensor_free(ctx, v, maxiter * n * dtype_size);
+	ct_free(beta);
+	ct_free(alpha);
+
+	return ret;
+}
+
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Compute the Krylov subspace approximation of the matrix exponential applied to the input vector, `expm(dt*A) v`,
+/// for a symmetric (real) or Hermitian (complex) linear operator 'A' (provided as "matrix free" function 'afunc' operating on vectors in GPU memory).
+///
+/// The input vector 'v' and the output vector 'ret' reside in GPU memory. 'dt' points to a scalar of numeric data type 'dtype' in host memory;
+/// for complex data types, the time step can be complex, e.g., -i*t for real-time evolution.
+///
+/// In contrast to the host versions, a single implementation serves all numeric data types: the operations on vectors of length n
+/// (Lanczos iteration and projection back onto the original space) are performed on the GPU in the numeric data type 'dtype',
+/// whereas the small tridiagonal eigenvalue problem and the exponential in the Krylov subspace (of dimension at most 'maxiter')
+/// are evaluated on the host in double precision for all data types (at negligible cost and without loss of accuracy),
+/// before the coefficient vector is converted to 'dtype'.
+///
+int expm_krylov_symmetric_gpu(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, lanczos_linear_func_gpu afunc, const void* restrict adata,
+	const mojo_gpu_tensor* v, const void* dt, const int maxiter, mojo_gpu_tensor* ret)
+{
+	assert(maxiter >= 1);
+
+	const size_t dtype_size = sizeof_numeric_type(dtype);
+
+	double nrm;
+	if (mojo_gpu_nrm2(ctx, dtype, n, v, &nrm) < 0) {
+		return -2;
+	}
+	if (nrm == 0) {
+		// matrix exponential applied to zero vector is zero
+		return (mojo_gpu_tensor_memcpy(ctx, ret, v, n * dtype_size) < 0 ? -2 : 0);
+	}
+
+	double* alpha = ct_malloc(maxiter            * sizeof(double));
+	double* beta  = ct_malloc(imax(1, maxiter-1) * sizeof(double));
+	mojo_gpu_tensor* vl = mojo_gpu_tensor_malloc(ctx, maxiter * n * dtype_size);
+	int numiter;
+	if (lanczos_iteration_gpu(ctx, dtype, n, afunc, adata, v, maxiter, alpha, beta, vl, &numiter) < 0) {
+		logerror("Lanczos iteration on GPU failed\n");
+		mojo_gpu_tensor_free(ctx, vl, maxiter * n * dtype_size);
+		ct_free(beta);
+		ct_free(alpha);
+		return -2;
+	}
+
+	// diagonalize Hessenberg matrix
+	double* u = ct_malloc(numiter*numiter * sizeof(double));
+	double* work = ct_malloc(imax(1, 2*numiter - 2) * sizeof(double));
+	lapack_int numiterlp = numiter;
+	lapack_int info;
+	LAPACK_dsteqr("I", &numiterlp, alpha, beta, u, &numiterlp, work, &info);
+	ct_free(work);
+	if (info != 0) {
+		logerror("LAPACK function 'dsteqr' failed, return value: %i\n", info);
+		ct_free(u);
+		mojo_gpu_tensor_free(ctx, vl, maxiter * n * dtype_size);
+		ct_free(beta);
+		ct_free(alpha);
+		return -1;
+	}
+
+	// 'alpha' now contains the eigenvalues, and 'u' the eigenvectors in column-major order
+
+	// time step as double precision complex number
+	dcomplex dt_z;
+	switch (dtype)
+	{
+		case CT_SINGLE_REAL:    dt_z = *((const float*)dt);    break;
+		case CT_DOUBLE_REAL:    dt_z = *((const double*)dt);   break;
+		case CT_SINGLE_COMPLEX: dt_z = *((const scomplex*)dt); break;
+		case CT_DOUBLE_COMPLEX: dt_z = *((const dcomplex*)dt); break;
+		default: assert(false); dt_z = 0;              break;
+	}
+
+	// y = u z with z_j = ||v|| exp(dt w_j) u_{0,j}, computed on the host
+	void* y = ct_malloc(numiter * dtype_size);
+	for (int i = 0; i < numiter; i++)
+	{
+		dcomplex yi = 0;
+		for (int j = 0; j < numiter; j++) {
+			yi += u[j*numiter + i] * (nrm * cexp(dt_z * alpha[j]) * u[j*numiter]);
+		}
+		// casting to int8_t* to ensure that pointer arithmetic is performed in terms of bytes
+		numeric_from_dcomplex(yi, dtype, (int8_t*)y + i * dtype_size);
+	}
+	mojo_gpu_tensor* y_gpu = mojo_gpu_tensor_malloc(ctx, numiter * dtype_size);
+	mojo_gpu_tensor_upload(ctx, y_gpu, numiter * dtype_size, y);
+	ct_free(y);
+
+	// project back onto original space: ret = vl^T y (without complex conjugation), computed as y^T vl (1 x n)
+	int status = 0;
+	if (mojo_gpu_gemm(ctx, dtype, 0, 0, 1, n, numiter, numeric_one(dtype), y_gpu, vl, numeric_zero(dtype), ret) < 0) {
+		status = -2;
+	}
+
+	// clean up
+	mojo_gpu_tensor_free(ctx, y_gpu, numiter * dtype_size);
+	ct_free(u);
+	mojo_gpu_tensor_free(ctx, vl, maxiter * n * dtype_size);
+	ct_free(beta);
+	ct_free(alpha);
+
+	return status;
+}
+
+#endif

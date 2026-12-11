@@ -75,6 +75,15 @@ pip3 install dist/chemtensor-...whl
 If the Mojo compiler is not found automatically, specify its path via the environment variable `MOJO_EXECUTABLE` (or the `cmake` option `-DMOJO_EXECUTABLE=...`). The optional `[gpu]` dependency installs the Mojo runtime libraries, whose version must match the Mojo compiler used for the build.
 
 
+Performance tips
+----------------
+ChemTensor parallelizes operations on block-sparse tensors via OpenMP and calls BLAS from within the parallel regions. A multi-threaded BLAS library then competes with the OpenMP threads for the CPU cores, which can slow down computations severalfold. We therefore recommend restricting BLAS to a single thread via the corresponding environment variable, e.g., for OpenBLAS:
+```bash
+export OPENBLAS_NUM_THREADS=1
+```
+(or `MKL_NUM_THREADS=1` for Intel MKL). This applies to both the C code and the Python interface. The number of OpenMP threads can be set via `OMP_NUM_THREADS`.
+
+
 Coding style conventions
 ------------------------
 - Generally, follow the current coding style of the project.

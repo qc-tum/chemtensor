@@ -161,50 +161,47 @@ void mpo_from_assembly(const struct mpo_assembly* assembly, struct mpo* mpo)
 
 	mpo->a = ct_calloc(assembly->graph.nsites, sizeof(struct block_sparse_tensor));
 
+	// construct the local operators on the host (avoiding a transfer from GPU memory for each edge if GPU support is enabled)
+	struct local_op_map_host opmap_host;
+	create_local_op_map_host(assembly->opmap, assembly->num_local_ops, &opmap_host);
+	void* op_data = ct_malloc(d * d * sizeof_numeric_type(assembly->dtype));
+
 	for (int l = 0; l < assembly->graph.nsites; l++)
 	{
 		// accumulate entries in a dense tensor first
 		const ct_long dim_a_loc[4] = { assembly->graph.num_verts[l], d, d, assembly->graph.num_verts[l + 1] };
 		struct dense_tensor a_loc;
 		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(assembly->opmap[0].ctx) assembly->dtype, 4, dim_a_loc, &a_loc);
-		#ifdef CT_ENABLE_GPU
+		#ifndef CT_ENABLE_GPU
+		// accumulate entries directly in the dense tensor
+		void* al_host = a_loc.data;
+		#else
 		// accumulate entries in host memory and upload them once afterwards
 		void* al_host = ct_calloc(dense_tensor_num_elements(&a_loc), sizeof_numeric_type(a_loc.dtype));
-		void* op_host = ct_malloc(d * d * sizeof_numeric_type(a_loc.dtype));
 		#endif
 
 		for (int i = 0; i < assembly->graph.num_edges[l]; i++)
 		{
 			const struct mpo_graph_edge* edge = &assembly->graph.edges[l][i];
-			struct dense_tensor op;
-			construct_local_operator(edge->opics, edge->nopics, assembly->opmap, assembly->coeffmap, &op);
-
-			assert(op.ndim == 2);
-			assert(op.dim[0] == d && op.dim[1] == d);
-			assert(op.dtype == a_loc.dtype);
+			const ct_long d_op = construct_local_operator_host(edge->opics, edge->nopics, &opmap_host, assembly->coeffmap, op_data);
+			// suppress unused variable warning
+			#ifdef NDEBUG
+			(void)d_op;
+			#endif
+			assert(d_op == d);
 			assert(0 <= edge->vids[0] && edge->vids[0] < assembly->graph.num_verts[l]);
 			assert(0 <= edge->vids[1] && edge->vids[1] < assembly->graph.num_verts[l + 1]);
 
-			// add entries of local operator 'op' to 'a_loc' (supporting multiple edges between same pair of nodes)
+			// add entries of the local operator to 'a_loc' (supporting multiple edges between same pair of nodes)
 			const ct_long index_start[4] = { edge->vids[0], 0, 0, edge->vids[1] };
 			const ct_long offset = tensor_index_to_offset(a_loc.ndim, a_loc.dim, index_start);
-			#ifndef CT_ENABLE_GPU
-			mpo_add_local_operator_entries(a_loc.dtype, d, op.data, a_loc.dim[3], offset, a_loc.data);
-			#else
-			if (dense_tensor_copy_to_host(&op, op_host) < 0) {
-				logerror("copying local operator to host memory in 'mpo_from_assembly' failed\n");
-			}
-			mpo_add_local_operator_entries(a_loc.dtype, d, op_host, a_loc.dim[3], offset, al_host);
-			#endif
-
-			delete_dense_tensor(&op);
+			mpo_add_local_operator_entries(a_loc.dtype, d, op_data, a_loc.dim[3], offset, al_host);
 		}
 
 		#ifdef CT_ENABLE_GPU
 		if (dense_tensor_copy_from_host(al_host, &a_loc) < 0) {
 			logerror("copying MPO tensor entries to GPU memory in 'mpo_from_assembly' failed\n");
 		}
-		ct_free(op_host);
 		ct_free(al_host);
 		#endif
 
@@ -234,6 +231,9 @@ void mpo_from_assembly(const struct mpo_assembly* assembly, struct mpo* mpo)
 
 		delete_dense_tensor(&a_loc);
 	}
+
+	ct_free(op_data);
+	delete_local_op_map_host(&opmap_host);
 }
 
 

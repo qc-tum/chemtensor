@@ -1323,13 +1323,13 @@ static int compare_indexed_site_index(const void* a, const void* b)
 ///
 /// 'i_parent == -1' indicates root node.
 ///
-static void ttno_graph_contract_subtree(const struct ttno_graph* graph, const int i_site, const int i_parent, const struct dense_tensor* opmap, const void* coeffmap, struct ttno_graph_contracted_subtree* contracted)
+static void ttno_graph_contract_subtree(const struct ttno_graph* graph, const int i_site, const int i_parent, const struct local_op_map_host* opmap_host, const void* coeffmap, struct ttno_graph_contracted_subtree* contracted)
 {
 	assert(i_site != i_parent);
 	assert(graph->topology.num_nodes == graph->nsites_physical + graph->nsites_branching);
 
 	// local dimension
-	const ct_long d = opmap[0].dim[0];
+	const ct_long d = opmap_host->opmap[0].dim[0];
 
 	// construct blocks for connections to child nodes
 	struct ttno_graph_contracted_subtree* children = ct_malloc(graph->topology.num_neighbors[i_site] * sizeof(struct ttno_graph_contracted_subtree));
@@ -1339,7 +1339,7 @@ static void ttno_graph_contract_subtree(const struct ttno_graph* graph, const in
 		if (k == i_parent) {
 			continue;
 		}
-		ttno_graph_contract_subtree(graph, k, i_site, opmap, coeffmap, &children[n]);
+		ttno_graph_contract_subtree(graph, k, i_site, opmap_host, coeffmap, &children[n]);
 	}
 
 	// determine collection of site indices of to-be contracted subtree
@@ -1379,7 +1379,7 @@ static void ttno_graph_contract_subtree(const struct ttno_graph* graph, const in
 
 			// local operator
 			struct dense_tensor op;
-			construct_local_operator(edge->opics, edge->nopics, opmap, coeffmap, &op);
+			construct_local_operator(edge->opics, edge->nopics, opmap_host, coeffmap, &op);
 			assert(op.ndim == 2);
 			assert(op.dim[0] == op.dim[1]);
 			assert(op.dim[0] == (i_site < graph->nsites_physical ? d : 1));
@@ -1433,7 +1433,7 @@ static void ttno_graph_contract_subtree(const struct ttno_graph* graph, const in
 
 				// local operator
 				struct dense_tensor op;
-				construct_local_operator(edge->opics, edge->nopics, opmap, coeffmap, &op);
+				construct_local_operator(edge->opics, edge->nopics, opmap_host, coeffmap, &op);
 				assert(op.ndim == 2);
 				assert(op.dim[0] == op.dim[1]);
 				assert(op.dim[0] == (i_site < graph->nsites_physical ? d : 1));
@@ -1531,9 +1531,9 @@ static void ttno_graph_contract_subtree(const struct ttno_graph* graph, const in
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Construct the full matrix representation of the TTNO graph.
+/// \brief Construct the full matrix representation of the TTNO graph, using the local operator map 'opmap' (of length 'num_local_ops').
 ///
-void ttno_graph_to_matrix(const struct ttno_graph* graph, const struct dense_tensor* opmap, const void* coeffmap, struct dense_tensor* mat)
+void ttno_graph_to_matrix(const struct ttno_graph* graph, const struct dense_tensor* opmap, const int num_local_ops, const void* coeffmap, struct dense_tensor* mat)
 {
 	assert(graph->nsites_physical >= 1);
 	assert(coefficient_map_is_valid(opmap[0].dtype, coeffmap));
@@ -1550,10 +1550,15 @@ void ttno_graph_to_matrix(const struct ttno_graph* graph, const struct dense_ten
 		}
 	}
 
+	// host memory view of the local operators (downloaded once if GPU support is enabled)
+	struct local_op_map_host opmap_host;
+	create_local_op_map_host(opmap, num_local_ops, &opmap_host);
+
 	// contract full tree
 	// set parent index to -1 for root node
 	struct ttno_graph_contracted_subtree contracted;
-	ttno_graph_contract_subtree(graph, i_root, -1, opmap, coeffmap, &contracted);
+	ttno_graph_contract_subtree(graph, i_root, -1, &opmap_host, coeffmap, &contracted);
+	delete_local_op_map_host(&opmap_host);
 	assert(contracted.nsites == nsites);
 	assert(contracted.nblocks == 1);
 	for (int l = 0; l < contracted.nsites; l++) {

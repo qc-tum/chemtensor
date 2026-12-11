@@ -755,9 +755,9 @@ bool mpo_graph_is_consistent(const struct mpo_graph* mpo_graph)
 
 //________________________________________________________________________________________________________________________
 ///
-/// \brief Construct the full matrix representation of the MPO graph.
+/// \brief Construct the full matrix representation of the MPO graph, using the local operator map 'opmap' (of length 'num_local_ops').
 ///
-void mpo_graph_to_matrix(const struct mpo_graph* mpo_graph, const struct dense_tensor* opmap, const void* coeffmap, const enum numeric_type dtype, struct dense_tensor* mat)
+void mpo_graph_to_matrix(const struct mpo_graph* mpo_graph, const struct dense_tensor* opmap, const int num_local_ops, const void* coeffmap, const enum numeric_type dtype, struct dense_tensor* mat)
 {
 	const int nsites = mpo_graph->nsites;
 	assert(nsites >= 1);
@@ -765,6 +765,10 @@ void mpo_graph_to_matrix(const struct mpo_graph* mpo_graph, const struct dense_t
 	assert(mpo_graph->num_verts[nsites] == 1);
 
 	assert(coefficient_map_is_valid(dtype, coeffmap));
+
+	// host memory view of the local operators (downloaded once if GPU support is enabled)
+	struct local_op_map_host opmap_host;
+	create_local_op_map_host(opmap, num_local_ops, &opmap_host);
 
 	struct dense_tensor* blocks[2];
 
@@ -789,7 +793,7 @@ void mpo_graph_to_matrix(const struct mpo_graph* mpo_graph, const struct dense_t
 				assert(edge->vids[1] == i);
 
 				struct dense_tensor op;
-				construct_local_operator(edge->opics, edge->nopics, opmap, coeffmap, &op);
+				construct_local_operator(edge->opics, edge->nopics, &opmap_host, coeffmap, &op);
 
 				// ensure that left-connected vertex index is valid
 				assert(0 <= edge->vids[0] && edge->vids[0] < mpo_graph->num_verts[l]);
@@ -820,4 +824,6 @@ void mpo_graph_to_matrix(const struct mpo_graph* mpo_graph, const struct dense_t
 	assert(mpo_graph->num_verts[nsites] == 1);
 	*mat = blocks[nsites % 2][0];  // copy internal data pointers
 	ct_free(blocks[nsites % 2]);
+
+	delete_local_op_map_host(&opmap_host);
 }

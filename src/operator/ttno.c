@@ -236,6 +236,11 @@ void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno)
 
 	const int offset_phys = 2;
 
+	// construct the local operators on the host (avoiding a transfer from GPU memory for each hyperedge if GPU support is enabled)
+	struct local_op_map_host opmap_host;
+	create_local_op_map_host(assembly->opmap, assembly->num_local_ops, &opmap_host);
+	void* op_data = ct_malloc(d * d * sizeof_numeric_type(assembly->dtype));
+
 	for (int l = 0; l < nsites; l++)
 	{
 		// accumulate entries in a dense tensor first
@@ -264,23 +269,20 @@ void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno)
 		struct dense_tensor a_loc;
 		allocate_zero_dense_tensor(CT_GPU_CTX_ARG(assembly->opmap[0].ctx) assembly->dtype, ndim_a_loc, dim_a_loc, &a_loc);
 		ct_free(dim_a_loc);
-		#ifdef CT_ENABLE_GPU
+		#ifndef CT_ENABLE_GPU
+		// accumulate entries directly in the dense tensor
+		void* al_host = a_loc.data;
+		#else
 		// accumulate entries in host memory and upload them once afterwards
 		void* al_host = ct_calloc(dense_tensor_num_elements(&a_loc), sizeof_numeric_type(a_loc.dtype));
-		void* op_host = ct_malloc(d * d * sizeof_numeric_type(a_loc.dtype));
 		#endif
 
 		for (int n = 0; n < assembly->graph.num_edges[l]; n++)
 		{
 			const struct ttno_graph_hyperedge* edge = &assembly->graph.edges[l][n];
 			assert(edge->order == assembly->graph.topology.num_neighbors[l]);
-			struct dense_tensor op;
-			construct_local_operator(edge->opics, edge->nopics, assembly->opmap, assembly->coeffmap, &op);
-
-			assert(op.ndim == 2);
-			assert(op.dim[0] == op.dim[1]);
-			assert(op.dim[0] == (l < assembly->graph.nsites_physical ? d : 1));
-			assert(op.dtype == a_loc.dtype);
+			const ct_long d_op = construct_local_operator_host(edge->opics, edge->nopics, &opmap_host, assembly->coeffmap, op_data);
+			assert(d_op == (l < assembly->graph.nsites_physical ? d : 1));
 
 			// add entries of local operator 'op' to 'a_loc' (supporting multiple hyperedges between same nodes)
 			ct_long* index_start = ct_calloc(a_loc.ndim, sizeof(ct_long));
@@ -292,23 +294,13 @@ void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno)
 			}
 			const ct_long offset = tensor_index_to_offset(a_loc.ndim, a_loc.dim, index_start);
 			ct_free(index_start);
-			#ifndef CT_ENABLE_GPU
-			ttno_add_local_operator_entries(a_loc.dtype, op.dim[0]*op.dim[1], op.data, stride_trail, offset, a_loc.data);
-			#else
-			if (dense_tensor_copy_to_host(&op, op_host) < 0) {
-				logerror("copying local operator to host memory in 'ttno_from_assembly' failed\n");
-			}
-			ttno_add_local_operator_entries(a_loc.dtype, op.dim[0]*op.dim[1], op_host, stride_trail, offset, al_host);
-			#endif
-
-			delete_dense_tensor(&op);
+			ttno_add_local_operator_entries(a_loc.dtype, d_op * d_op, op_data, stride_trail, offset, al_host);
 		}
 
 		#ifdef CT_ENABLE_GPU
 		if (dense_tensor_copy_from_host(al_host, &a_loc) < 0) {
 			logerror("copying TTNO tensor entries to GPU memory in 'ttno_from_assembly' failed\n");
 		}
-		ct_free(op_host);
 		ct_free(al_host);
 		#endif
 
@@ -377,6 +369,9 @@ void ttno_from_assembly(const struct ttno_assembly* assembly, struct ttno* ttno)
 
 		delete_dense_tensor(&a_loc);
 	}
+
+	ct_free(op_data);
+	delete_local_op_map_host(&opmap_host);
 }
 
 

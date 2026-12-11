@@ -69,4 +69,4 @@ bool ttno_graph_is_consistent(const struct ttno_graph* graph);
 
 // conversion to full matrix (intended for testing)
 
-void ttno_graph_to_matrix(const struct ttno_graph* graph, const struct dense_tensor* opmap, const void* coeffmap, struct dense_tensor* mat);
+void ttno_graph_to_matrix(const struct ttno_graph* graph, const struct dense_tensor* opmap, const int num_local_ops, const void* coeffmap, struct dense_tensor* mat);

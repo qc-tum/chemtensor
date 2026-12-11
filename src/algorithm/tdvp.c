@@ -36,6 +36,8 @@ struct local_bond_data
 };
 
 
+#ifndef CT_ENABLE_GPU
+
 //________________________________________________________________________________________________________________________
 ///
 /// \brief Apply the site-local Hamiltonian operator to the vector 'v', interpreted as entries of the local MPS tensor.
@@ -50,20 +52,15 @@ static void apply_local_hamiltonian_vector(const ct_long n, const void* restrict
 	struct local_hamiltonian_data* hdata = (struct local_hamiltonian_data*)data;
 
 	assert(hdata->a->nelem == n);
-	#ifndef CT_ENABLE_GPU
 	// interpret input vector as MPS tensor entries
 	block_sparse_tensor_redirect_data_pointer(hdata->a, (void*)v);
-	#else
-	// upload input vector to the GPU memory of the tensor
-	block_sparse_tensor_copy_from_host(v, hdata->a);
-	#endif
 
 	struct block_sparse_tensor ha;
 	apply_local_hamiltonian(hdata->a, hdata->w, hdata->l, hdata->r, &ha);
 
 	assert(ha.dtype == hdata->a->dtype);
 	assert(ha.nelem == n);
-	block_sparse_tensor_copy_to_host(&ha, ret);
+	memcpy(ret, ha.data, ha.nelem * sizeof_numeric_type(ha.dtype));
 
 	delete_block_sparse_tensor(&ha);
 }
@@ -92,6 +89,40 @@ static void apply_local_hamiltonian_wrapper_z(const ct_long n, const void* restr
 	apply_local_hamiltonian_vector(n, data, v, ret);
 }
 
+#else
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Apply the site-local Hamiltonian operator to the vector 'v' in GPU memory, interpreted as entries of the local MPS tensor,
+/// and store the result in 'ret' (GPU memory), required for the GPU Lanczos iteration.
+///
+static void apply_local_hamiltonian_wrapper_gpu(const ct_long n, const void* restrict data, const mojo_gpu_tensor* v, mojo_gpu_tensor* ret)
+{
+	// suppress unused parameter warning
+	#ifdef NDEBUG
+	(void)n;
+	#endif
+
+	struct local_hamiltonian_data* hdata = (struct local_hamiltonian_data*)data;
+
+	assert(hdata->a->nelem == n);
+	// interpret input vector as MPS tensor entries
+	block_sparse_tensor_redirect_data_pointer(hdata->a, (void*)v);
+
+	struct block_sparse_tensor ha;
+	apply_local_hamiltonian(hdata->a, hdata->w, hdata->l, hdata->r, &ha);
+
+	assert(ha.dtype == hdata->a->dtype);
+	assert(ha.nelem == n);
+	mojo_gpu_tensor_memcpy(ha.ctx, ret, ha.data, ha.nelem * sizeof_numeric_type(ha.dtype));
+
+	delete_block_sparse_tensor(&ha);
+}
+
+#endif
+
+
+#ifndef CT_ENABLE_GPU
 
 //________________________________________________________________________________________________________________________
 ///
@@ -107,20 +138,15 @@ static void apply_local_bond_contraction_vector(const ct_long n, const void* res
 	struct local_bond_data* bdata = (struct local_bond_data*)data;
 
 	assert(bdata->c->nelem == n);
-	#ifndef CT_ENABLE_GPU
 	// interpret input vector as bond matrix entries
 	block_sparse_tensor_redirect_data_pointer(bdata->c, (void*)v);
-	#else
-	// upload input vector to the GPU memory of the tensor
-	block_sparse_tensor_copy_from_host(v, bdata->c);
-	#endif
 
 	struct block_sparse_tensor bc;
 	apply_local_bond_contraction(bdata->c, bdata->l, bdata->r, &bc);
 
 	assert(bc.dtype == bdata->c->dtype);
 	assert(bc.nelem == n);
-	block_sparse_tensor_copy_to_host(&bc, ret);
+	memcpy(ret, bc.data, bc.nelem * sizeof_numeric_type(bc.dtype));
 
 	delete_block_sparse_tensor(&bc);
 }
@@ -149,6 +175,38 @@ static void apply_local_bond_contraction_wrapper_z(const ct_long n, const void* 
 	apply_local_bond_contraction_vector(n, data, v, ret);
 }
 
+#else
+
+//________________________________________________________________________________________________________________________
+///
+/// \brief Apply the "zero-site" bond contraction to the vector 'v' in GPU memory, interpreted as entries of the bond matrix,
+/// and store the result in 'ret' (GPU memory), required for the GPU Lanczos iteration.
+///
+static void apply_local_bond_contraction_wrapper_gpu(const ct_long n, const void* restrict data, const mojo_gpu_tensor* v, mojo_gpu_tensor* ret)
+{
+	// suppress unused parameter warning
+	#ifdef NDEBUG
+	(void)n;
+	#endif
+
+	struct local_bond_data* bdata = (struct local_bond_data*)data;
+
+	assert(bdata->c->nelem == n);
+	// interpret input vector as bond matrix entries
+	block_sparse_tensor_redirect_data_pointer(bdata->c, (void*)v);
+
+	struct block_sparse_tensor bc;
+	apply_local_bond_contraction(bdata->c, bdata->l, bdata->r, &bc);
+
+	assert(bc.dtype == bdata->c->dtype);
+	assert(bc.nelem == n);
+	mojo_gpu_tensor_memcpy(bc.ctx, ret, bc.data, bc.nelem * sizeof_numeric_type(bc.dtype));
+
+	delete_block_sparse_tensor(&bc);
+}
+
+#endif
+
 
 //________________________________________________________________________________________________________________________
 ///
@@ -164,29 +222,19 @@ static int local_hamiltonian_step(const struct block_sparse_tensor* restrict w, 
 	assert(w->dtype == r->dtype);
 	assert(w->dtype == a->dtype);
 
-	#ifndef CT_ENABLE_GPU
 	struct block_sparse_tensor a_iter = *a;  // copy internal data pointers (data pointer will be redirected to the Lanczos vectors)
-	// Lanczos iteration operates directly on the tensor entries
+	// Lanczos iteration operates directly on the tensor entries (in GPU memory if GPU support is enabled)
 	const void* vstart = a->data;
-	#else
-	// the Lanczos iteration runs on the host; the linear map is applied on the GPU,
-	// using 'a_iter' as GPU buffer for the Lanczos vectors
-	struct block_sparse_tensor a_iter;
-	allocate_block_sparse_tensor_like(a, &a_iter);
-	void* vstart = ct_malloc(a->nelem * sizeof_numeric_type(a->dtype));
-	block_sparse_tensor_copy_to_host(a, vstart);
-	#endif
 	struct local_hamiltonian_data hdata = { .w = w, .l = l, .r = r, .a = &a_iter };
 
 	struct block_sparse_tensor a_next;
 	allocate_block_sparse_tensor_like(a, &a_next);
-	#ifndef CT_ENABLE_GPU
 	void* v_next = a_next.data;
-	#else
-	void* v_next = ct_malloc(a->nelem * sizeof_numeric_type(a->dtype));
-	#endif
 
 	int ret;
+
+	#ifndef CT_ENABLE_GPU
+
 	switch (a->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -217,13 +265,10 @@ static int local_hamiltonian_step(const struct block_sparse_tensor* restrict w, 
 		}
 	}
 
-	#ifdef CT_ENABLE_GPU
-	if (ret >= 0) {
-		block_sparse_tensor_copy_from_host(v_next, &a_next);
-	}
-	ct_free(v_next);
-	ct_free(vstart);
-	delete_block_sparse_tensor(&a_iter);
+	#else
+
+	ret = expm_krylov_symmetric_gpu(a->ctx, a->dtype, a->nelem, apply_local_hamiltonian_wrapper_gpu, &hdata, vstart, dt, numiter, v_next);
+
 	#endif
 
 	// replace 'a' by time-evolved tensor
@@ -247,29 +292,19 @@ static int local_bond_step(const struct block_sparse_tensor* restrict l, const s
 	assert(l->dtype == r->dtype);
 	assert(l->dtype == c->dtype);
 
-	#ifndef CT_ENABLE_GPU
 	struct block_sparse_tensor c_iter = *c;  // copy internal data pointers (data pointer will be redirected to the Lanczos vectors)
-	// Lanczos iteration operates directly on the tensor entries
+	// Lanczos iteration operates directly on the tensor entries (in GPU memory if GPU support is enabled)
 	const void* vstart = c->data;
-	#else
-	// the Lanczos iteration runs on the host; the linear map is applied on the GPU,
-	// using 'c_iter' as GPU buffer for the Lanczos vectors
-	struct block_sparse_tensor c_iter;
-	allocate_block_sparse_tensor_like(c, &c_iter);
-	void* vstart = ct_malloc(c->nelem * sizeof_numeric_type(c->dtype));
-	block_sparse_tensor_copy_to_host(c, vstart);
-	#endif
 	struct local_bond_data bdata = { .l = l, .r = r, .c = &c_iter };
 
 	struct block_sparse_tensor c_next;
 	allocate_block_sparse_tensor_like(c, &c_next);
-	#ifndef CT_ENABLE_GPU
 	void* v_next = c_next.data;
-	#else
-	void* v_next = ct_malloc(c->nelem * sizeof_numeric_type(c->dtype));
-	#endif
 
 	int ret;
+
+	#ifndef CT_ENABLE_GPU
+
 	switch (c->dtype)
 	{
 		case CT_SINGLE_REAL:
@@ -300,13 +335,10 @@ static int local_bond_step(const struct block_sparse_tensor* restrict l, const s
 		}
 	}
 
-	#ifdef CT_ENABLE_GPU
-	if (ret >= 0) {
-		block_sparse_tensor_copy_from_host(v_next, &c_next);
-	}
-	ct_free(v_next);
-	ct_free(vstart);
-	delete_block_sparse_tensor(&c_iter);
+	#else
+
+	ret = expm_krylov_symmetric_gpu(c->ctx, c->dtype, c->nelem, apply_local_bond_contraction_wrapper_gpu, &bdata, vstart, dt, numiter, v_next);
+
 	#endif
 
 	// replace 'c' by time-evolved bond matrix

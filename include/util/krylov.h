@@ -5,6 +5,9 @@
 
 #include "numeric.h"
 #include "util.h"
+#ifdef CT_ENABLE_GPU
+#include "gpu_linalg.h"
+#endif
 
 
 typedef void lanczos_linear_func_s(const ct_long n, const void* data, const float* v, float* ret);
@@ -61,3 +64,26 @@ int expm_krylov_symmetric_c(const ct_long n, lanczos_linear_func_c afunc, const 
 
 int expm_krylov_symmetric_z(const ct_long n, lanczos_linear_func_z afunc, const void* adata,
 	const dcomplex* v, const dcomplex dt, const int maxiter, dcomplex* ret);
+
+
+#ifdef CT_ENABLE_GPU
+
+//________________________________________________________________________________________________________________________
+//
+// GPU versions: the vectors reside in GPU memory, and the numeric data type is a runtime parameter
+//
+
+/// \brief Linear function for the GPU versions of the Krylov algorithms, mapping the vector 'v' of length n to 'ret' (both in GPU memory).
+typedef void lanczos_linear_func_gpu(const ct_long n, const void* data, const mojo_gpu_tensor* v, mojo_gpu_tensor* ret);
+
+int lanczos_iteration_gpu(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, lanczos_linear_func_gpu afunc, const void* adata,
+	const mojo_gpu_tensor* vstart, const int maxiter, double* alpha, double* beta, mojo_gpu_tensor* v, int* numiter);
+
+int eigensystem_krylov_symmetric_gpu(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, lanczos_linear_func_gpu afunc, const void* adata,
+	const mojo_gpu_tensor* vstart, const int maxiter, const int numeig,
+	double* lambda, mojo_gpu_tensor* u_ritz);
+
+int expm_krylov_symmetric_gpu(mojo_gpu_context* ctx, const enum numeric_type dtype, const ct_long n, lanczos_linear_func_gpu afunc, const void* adata,
+	const mojo_gpu_tensor* v, const void* dt, const int maxiter, mojo_gpu_tensor* ret);
+
+#endif
